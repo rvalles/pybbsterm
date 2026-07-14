@@ -286,6 +286,14 @@ class Term(object):
             else:
                 p1 = 0
             #print(f"CS J p1={p1}")
+            if p1 == 0: #Erase from the current position to the end of the screen.
+                self.surface.fill(color=self.getbgcolor(), rect=(self.getcursorx(), self.getcursory(), self.fontx*self.cols, self.fonty))
+                self.surface.fill(color=self.getbgcolor(), rect=(0, self.fonty*self.cursory, self.fontx*self.cols, self.fonty*(self.rows-self.cursory)))
+                return
+            if p1 == 1: #Erase from the start of the screen to the current position.
+                self.surface.fill(color=self.getbgcolor(), rect=(0, 0, self.fontx*self.cols, self.getcursory()))
+                self.surface.fill(color=self.getbgcolor(), rect=(0, self.getcursory(), self.getcursorx(), self.fonty))
+                return
             if p1 == 2: #Erase entire screen
                 self.cursorx = 1
                 self.cursory = 1
