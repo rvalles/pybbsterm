@@ -35,7 +35,11 @@ class EndpointTCP(object):
         return
     def write(self, data):
         if self.sock:
-            self.sock.sendall(data)
+            try:
+                self.sock.sendall(data)
+            except OSError:
+                self.sock = None
+                pygame.event.post(pygame.event.Event(self.closeevent))
         return
     def close(self):
         if self.sock:

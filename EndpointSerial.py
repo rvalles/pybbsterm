@@ -29,7 +29,11 @@ class EndpointSerial(object):
         return
     def write(self, data):
         if self.serial:
-            self.serial.write(data)
+            try:
+                self.serial.write(data)
+            except OSError:
+                self.serial = None
+                pygame.event.post(pygame.event.Event(self.closeevent))
         return
     def close(self):
         if self.serial:
