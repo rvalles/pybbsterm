@@ -267,7 +267,7 @@ class Term(object):
             else:
                 p1 = int(params[0])
                 if len(params) == 2:
-                    p2 = int(params[1])
+                    p2 = int(params[1]) if params[1] else 1
                 else:
                     p2 = 1
             self.cursory = p1
@@ -317,7 +317,7 @@ class Term(object):
             if not len(params[0]):
                 params[0] = b'0'
             for param in params:
-                pX = int(param)
+                pX = int(param) if param else 0
                 #print(f"CS m pX: {pX}")
                 if pX == 0: #Default attribute, white on black
                     self.blink = False
