@@ -304,7 +304,7 @@ class Term(object):
         if cmd == b'K': #Erase in Line
             params = data.split(b';')
             if len(params) > 1:
-                print(f"CS J invalid params: {params}")
+                print(f"CS K invalid params: {params}")
                 return
             if len(params[0]):
                 p1 = int(params[0])
