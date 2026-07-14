@@ -272,8 +272,8 @@ class Term(object):
                     p2 = int(params[1]) if params[1] else 1
                 else:
                     p2 = 1
-            self.cursory = p1
-            self.cursorx = p2
+            self.cursory = min(max(p1, 1), self.rows)
+            self.cursorx = min(max(p2, 1), self.cols)
             #print(f"CS {chr(ord(cmd))} set row: {p1} col: {p2}")
             return
         if cmd == b'J': #Erase in Page
