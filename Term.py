@@ -4,6 +4,7 @@ import pygame.fastevent
 import threading
 import struct
 import time
+from XferXmodem import XferXmodem
 class Term(object):
     CSI = '\x1b[' #ESC[
     colortable = {
@@ -121,6 +122,7 @@ class Term(object):
         self.capture = False
         self.endpoint = False
         self.scale = 1
+        self.xfer = False
         return
     def attach(self, endpoint):
         self.endpoint = endpoint
@@ -473,6 +475,12 @@ class Term(object):
             if key==ord('x'):
                 pygame.event.post(pygame.event.Event(pygame.QUIT))
                 return
+            if key==ord('c'):
+                if self.xfer:
+                    self.xfer.cancel()
+                    self.xfer = None
+                    print("\nXMODEM transfer cancelled.")
+                return
         if mod & pygame.KMOD_CTRL:
             if key==pygame.K_PLUS or key==pygame.K_KP_PLUS:
                 self.scale += 1
@@ -489,6 +497,25 @@ class Term(object):
             if key==pygame.K_PRINT:
                 self.capturetoggle()
                 return
+            if mod & pygame.KMOD_ALT and not self.xfer:
+                if key==ord('s'):
+                    try:
+                        self.xfer = XferXmodem(path="send.hex", action="send", endpoint=self.endpoint)
+                    except OSError as e:
+                        print(f"\nCould not open send.hex: {e}")
+                    return
+                if key==ord('k'):
+                    try:
+                        self.xfer = XferXmodem(path="send.hex", action="send", endpoint=self.endpoint, forceprotocol="xmodem-1k")
+                    except OSError as e:
+                        print(f"\nCould not open send.hex: {e}")
+                    return
+                if key==ord('f'):
+                    try:
+                        self.xfer = XferXmodem(path="send.hex", action="send", endpoint=self.endpoint, forceprotocol="xmodem")
+                    except OSError as e:
+                        print(f"\nCould not open send.hex: {e}")
+                    return
             if mod & pygame.KMOD_SHIFT:
                 if key==pygame.K_ESCAPE:
                     self.endpoint.close()
@@ -525,7 +552,11 @@ class Term(object):
                 #print(f"data: {event.data}")
                 if self.capture:
                     self.capture.write(event.data)
-                self.processoutput(event.data)
+                if self.xfer:
+                    if self.xfer.processrecv(event.data):
+                        self.xfer = None
+                else:
+                    self.processoutput(event.data)
             if event.type==self.closeevent:
                 self.endpoint = False
                 print("Connection closed.")
