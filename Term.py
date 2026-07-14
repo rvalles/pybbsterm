@@ -126,7 +126,12 @@ class Term(object):
         return
     def attach(self, endpoint):
         self.endpoint = endpoint
-        endpoint.setuploop(readevent=self.readevent, closeevent=self.closeevent)
+        try:
+            endpoint.setuploop(readevent=self.readevent, closeevent=self.closeevent)
+        except OSError as e:
+            print(f"\nCould not connect: {e}")
+            self.endpoint = False
+            return
         threading.Thread(target=self.endpoint.loop, args=()).start()
         return
     def setkeyboardtranslator(self, translator):
