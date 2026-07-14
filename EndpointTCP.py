@@ -45,7 +45,10 @@ class EndpointTCP(object):
         if self.sock:
             sock = self.sock
             self.sock = None
-            sock.shutdown(socket.SHUT_RDWR)
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
             sock.close()
             pygame.event.post(pygame.event.Event(self.closeevent))
         return

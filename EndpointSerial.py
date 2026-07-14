@@ -39,8 +39,11 @@ class EndpointSerial(object):
         if self.serial:
             serial = self.serial
             self.serial = None
-            serial.cancel_read()
-            serial.cancel_write()
+            try:
+                serial.cancel_read()
+                serial.cancel_write()
+            except OSError:
+                pass
             serial.close()
             pygame.event.post(pygame.event.Event(self.closeevent))
         return
