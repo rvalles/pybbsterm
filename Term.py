@@ -287,7 +287,7 @@ class Term(object):
             if p1 == 2: #Erase entire screen
                 self.cursorx = 1
                 self.cursory = 1
-                self.surface.fill(color=self.bgcolor)
+                self.surface.fill(color=self.getbgcolor())
                 return
             print(f"CS J unimpl p1={p1}")
             return
@@ -432,7 +432,7 @@ class Term(object):
                 #print("FF!")
                 self.cursorx = 1
                 self.cursory = 1
-                self.surface.fill(color=self.bgcolor)
+                self.surface.fill(color=self.getbgcolor())
                 continue
             if byte == 13:
                 #print("CR!")
