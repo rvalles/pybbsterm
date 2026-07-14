@@ -559,6 +559,9 @@ class Term(object):
                     self.processoutput(event.data)
             if event.type==self.closeevent:
                 self.endpoint = False
+                if self.xfer:
+                    self.xfer.cancel()
+                    self.xfer = None
                 print("Connection closed.")
                 print(f"Commands seen: {b''.join(self.controlsequencecmdseen)}")
             if event.type==pygame.KEYDOWN:
