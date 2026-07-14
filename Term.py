@@ -110,6 +110,8 @@ class Term(object):
         self.eolwrap = True
         self.cursorx = 1 #column is 1-indexed
         self.cursory = 1 #row is 1-indexed
+        self.cursorsavedx = 1
+        self.cursorsavedy = 1
         self.escape = False
         self.setcolorscheme('vga')
         self.blink = False
