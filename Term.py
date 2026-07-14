@@ -426,6 +426,9 @@ class Term(object):
                 if byte == ord('['):
                     self.controlsequence = True
                     continue
+                if byte != 0x1b:
+                    print(f"Unrecognized escape sequence: ESC {byte.to_bytes(1, byteorder='big')}")
+                    continue
             if byte == 0x1b:
                 self.escape = True
                 continue
