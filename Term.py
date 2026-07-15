@@ -295,7 +295,7 @@ class Term(object):
                 return
             if p1 == 1: #Erase from the start of the screen to the current position.
                 self.surface.fill(color=self.getbgcolor(), rect=(0, 0, self.fontx*self.cols, self.getcursory()))
-                self.surface.fill(color=self.getbgcolor(), rect=(0, self.getcursory(), self.getcursorx(), self.fonty))
+                self.surface.fill(color=self.getbgcolor(), rect=(0, self.getcursory(), self.fontx*self.cursorx, self.fonty))
                 return
             if p1 == 2: #Erase entire screen
                 self.cursorx = 1
@@ -318,7 +318,7 @@ class Term(object):
                 self.surface.fill(color=self.getbgcolor(), rect=(self.getcursorx(), self.getcursory(), self.fontx*self.cols, self.fonty))
                 return
             if p1 == 1: #Erase from the current position to the start of the line.
-                self.surface.fill(color=self.getbgcolor(), rect=(0, self.getcursory(), self.getcursorx(), self.fonty))
+                self.surface.fill(color=self.getbgcolor(), rect=(0, self.getcursory(), self.fontx*self.cursorx, self.fonty))
                 return
             if p1 == 2: #Erase entire line
                 self.surface.fill(color=self.getbgcolor(), rect=(0, self.getcursory(), self.fontx*self.cols, self.fonty))
