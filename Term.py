@@ -512,12 +512,12 @@ class Term(object):
                     print("\nXMODEM transfer cancelled.")
                 return
         if mod & pygame.KMOD_CTRL:
-            if key==pygame.K_PLUS or key==pygame.K_KP_PLUS:
+            if key==pygame.K_PLUS or key==pygame.K_KP_PLUS or key==pygame.K_PAGEUP:
                 self.scale += 1
                 print(f"Output scale: {self.scale}x")
                 self.setwindowmode(self.surfacex*self.scale, self.surfacey*self.scale)
                 return
-            if key==pygame.K_MINUS or key==pygame.K_KP_MINUS:
+            if key==pygame.K_MINUS or key==pygame.K_KP_MINUS or key==pygame.K_PAGEDOWN:
                 self.scale = max(self.scale-1, 1)
                 print(f"Output scale: {self.scale}x")
                 self.setwindowmode(self.surfacex*self.scale, self.surfacey*self.scale)
