@@ -421,9 +421,18 @@ class Term(object):
                     self.processcontrol(cmd, self.controlsequencedata)
                     self.controlsequencedata = b''
                     continue
-                else:
+                if byte >= 0x20 and byte <= 0x3f: #parameter/intermediate bytes
+                    if len(self.controlsequencedata) >= 64: #should not happen: no real sequence is this long
+                        print(f"CS discarded, too long: {self.controlsequencedata}")
+                        self.controlsequence = False
+                        self.controlsequencedata = b''
+                        continue
                     self.controlsequencedata += byte.to_bytes(1, byteorder='big')
                     continue
+                print(f"CS aborted by byte: {byte.to_bytes(1, byteorder='big')} data: {self.controlsequencedata}")
+                self.controlsequence = False
+                self.controlsequencedata = b''
+                #no continue: the aborting byte is processed normally below
             if self.escape:
                 self.escape = False
                 if byte == ord('['):
