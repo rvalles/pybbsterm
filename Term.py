@@ -210,6 +210,9 @@ class Term(object):
         return self.getfgcolor()
     def processcontrol(self, cmd, data):
         #print(f"CS ESC[{data.decode(self.encoding)}{cmd.decode(self.encoding)}")
+        if not all(byte in b'0123456789;' for byte in data):
+            print(f"CS non-numeric params: {data} cmd: {cmd}")
+            return
         if cmd == b'A': #Cursor Up
             params = data.split(b';')
             if len(params) != 1:
