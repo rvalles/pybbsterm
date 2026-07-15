@@ -383,7 +383,7 @@ class Term(object):
             if len(params) != 1:
                 print(f"CS n invalid params: {params}")
                 return
-            p1 = int(params[0])
+            p1 = int(params[0]) if params[0] else 0
             if p1 == 6: #Request active cursor position
                 response = self.CSI + str(self.cursory) + ';' + str(self.cursorx) + 'R'
                 self.endpoint.write(response.encode(self.encoding))
