@@ -1,4 +1,6 @@
 import struct
+import os
+import time
 from Crc import Crc
 class XferXmodem(object):
     def __init__(self, **kwargs):
@@ -18,6 +20,13 @@ class XferXmodem(object):
             self.forceprotocol = None
         self.recvhandler = self.handshake
         self.done = False
+        self.path = kwargs["path"]
+        self.size = os.fstat(self.fh.fileno()).st_size
+        self.acked = 0
+        self.errors = 0
+        self.protocol = "XMODEM"
+        self.status = "Waiting for receiver"
+        self.starttime = None #set once handshaking is over, to keep rate honest
         return
     def processrecv(self, recv):
         for byte in recv:
@@ -30,16 +39,21 @@ class XferXmodem(object):
             if self.forceprotocol != "xmodem-1k":
                 print("\nStarting XMODEM-CRC transfer.")
                 self.xmodem1k = False
+                self.protocol = "XMODEM-CRC"
             else:
                 print("\nStarting XMODEM-1K transfer.")
                 self.xmodem1k = True
+                self.protocol = "XMODEM-1K"
         elif recv == b'\x15' and self.forceprotocol not in ("xmodem-crc", "xmodem-1k"): #NAK
             self.xmodemcrc = False
             self.xmodem1k = False
             print("\nStarting XMODEM (sum%256) transfer.")
+            self.protocol = "XMODEM (sum)"
         else:
             print(f'XMODEM handshake extraneous recv {recv}.')
             return
+        self.status = "Sending"
+        self.starttime = time.monotonic()
         self.blkno = 1
         if self.prepareblock():
             self.sendblock()
@@ -49,6 +63,7 @@ class XferXmodem(object):
             self.recvhandler = self.waiteotack
     def waitack(self, recv):
         if recv == b'\x06': #ACK
+            self.acked = min(self.acked+len(self.buf), self.size) #buf may be tail padding
             self.blkno += 1
             if self.fh and self.prepareblock():
                 self.sendblock()
@@ -58,6 +73,7 @@ class XferXmodem(object):
                 self.recvhandler = self.waiteotack
             return
         if recv == b'\x15': #NAK
+            self.errors += 1
             print(f'\nNAK on block {self.blkno} ({self.blkno%256}).')
         if recv == b'\x15' or recv == b'\06': #NAK or ACK
             self.sendblock()
@@ -67,6 +83,8 @@ class XferXmodem(object):
     def waiteotack(self, recv):
         if recv == b'\x06': #ACK
             self.done = True
+            self.acked = self.size
+            self.status = "Complete"
         else:
             self.endpoint.write(b'\x04') #EOT
             print(f'Waiteotack extraneous recv: {recv}.')
@@ -76,6 +94,7 @@ class XferXmodem(object):
             self.fh.close()
             self.fh = None
         self.endpoint.write(b'\x18\x18') #CAN CAN
+        self.status = "Cancelled"
         return
     def prepareblock(self):
         if self.xmodem1k:
