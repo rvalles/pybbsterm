@@ -4,9 +4,14 @@ import pygame.fastevent
 import threading
 import struct
 import time
+import os
 from XferXmodem import XferXmodem
 class Term(object):
     CSI = '\x1b[' #ESC[
+    overlayfgcolor = (255, 255, 255)
+    overlaybgcolor = (0, 0, 128)
+    overlayselcolor = (0, 168, 168)
+    overlaybarcolor = (64, 64, 64)
     colortable = {
         'guess' : [
             [ #normal intensity
@@ -125,6 +130,22 @@ class Term(object):
         self.endpoint = False
         self.scale = 1
         self.xfer = False
+        self.overlay = None
+        self.overlaydir = "."
+        self.overlayentries = []
+        self.overlaysel = 0
+        self.overlaytop = 0
+        self.overlayfilesel = 0
+        self.overlayfiletop = 0
+        self.overlaysurface = None
+        self.overlaypickedpath = None
+        self.overlayxfer = None
+        self.timerevent = pygame.event.custom_type()
+        self.overlayprotocols = [
+            ("XMODEM (auto)", None),
+            ("XMODEM-1K", "xmodem-1k"),
+            ("XMODEM (plain)", "xmodem")
+            ]
         return
     def attach(self, endpoint):
         self.endpoint = endpoint
@@ -501,15 +522,12 @@ class Term(object):
             self.capture = open(capturefilepath, "wb")
         return
     def processkeyboardinput(self, key, mod):
+        if self.overlay:
+            self.processoverlayinput(key, mod)
+            return
         if mod & pygame.KMOD_ALT:
             if key==ord('x'):
                 pygame.event.post(pygame.event.Event(pygame.QUIT))
-                return
-            if key==ord('c'):
-                if self.xfer:
-                    self.xfer.cancel()
-                    self.xfer = None
-                    print("\nXMODEM transfer cancelled.")
                 return
         if mod & pygame.KMOD_CTRL:
             if key==pygame.K_PLUS or key==pygame.K_KP_PLUS or key==pygame.K_PAGEUP:
@@ -529,22 +547,7 @@ class Term(object):
                 return
             if mod & pygame.KMOD_ALT and not self.xfer:
                 if key==ord('s'):
-                    try:
-                        self.xfer = XferXmodem(path="send.hex", action="send", endpoint=self.endpoint)
-                    except OSError as e:
-                        print(f"\nCould not open send.hex: {e}")
-                    return
-                if key==ord('k'):
-                    try:
-                        self.xfer = XferXmodem(path="send.hex", action="send", endpoint=self.endpoint, forceprotocol="xmodem-1k")
-                    except OSError as e:
-                        print(f"\nCould not open send.hex: {e}")
-                    return
-                if key==ord('f'):
-                    try:
-                        self.xfer = XferXmodem(path="send.hex", action="send", endpoint=self.endpoint, forceprotocol="xmodem")
-                    except OSError as e:
-                        print(f"\nCould not open send.hex: {e}")
+                    self.openfilepicker()
                     return
             if mod & pygame.KMOD_SHIFT:
                 if key==pygame.K_ESCAPE:
@@ -569,6 +572,182 @@ class Term(object):
             if data := self.keyboardtranslator.translate(key, mod):
                 self.endpoint.write(data)
                 return
+        return
+    def processoverlayinput(self, key, mod):
+        if self.overlay == "transfer":
+            if not self.xfer: #finished or cancelled, waiting to be dismissed
+                self.closeoverlay()
+                return
+            if key==pygame.K_ESCAPE or (key==ord('c') and mod & pygame.KMOD_ALT):
+                self.xfer.cancel()
+                self.xfer = None
+                print("\nXMODEM transfer cancelled.")
+                self.closeoverlay()
+            return
+        if self.overlay == "filepicker":
+            count = len(self.overlayentries)
+        else:
+            count = len(self.overlayprotocols)
+        if key==pygame.K_UP or key==pygame.K_DOWN:
+            if key==pygame.K_UP:
+                self.overlaysel = max(self.overlaysel-1, 0)
+            else:
+                self.overlaysel = min(self.overlaysel+1, max(count-1, 0))
+            self.overlaytop = min(self.overlaytop, self.overlaysel)
+            self.overlaytop = max(self.overlaytop, self.overlaysel-self.overlayvisiblerows()+1)
+            return
+        if key==pygame.K_ESCAPE:
+            if self.overlay == "protocolpicker":
+                self.overlay = "filepicker"
+                self.overlaysel = self.overlayfilesel
+                self.overlaytop = self.overlayfiletop
+            else:
+                self.closeoverlay()
+            return
+        if key==pygame.K_RETURN or key==pygame.K_KP_ENTER:
+            if not count:
+                return
+            if self.overlay == "protocolpicker":
+                self.starttransfer(self.overlaysel)
+                if self.xfer:
+                    self.overlay = "transfer"
+                else:
+                    self.closeoverlay()
+                return
+            (name, isdir) = self.overlayentries[self.overlaysel]
+            if isdir:
+                self.overlaydir = os.path.normpath(os.path.join(self.overlaydir, name))
+                self.refreshoverlaylisting()
+                self.overlaysel = 0
+                self.overlaytop = 0
+                return
+            self.overlaypickedpath = os.path.join(self.overlaydir, name)
+            self.overlayfilesel = self.overlaysel
+            self.overlayfiletop = self.overlaytop
+            self.overlay = "protocolpicker"
+            self.overlaysel = 0
+            self.overlaytop = 0
+        return
+    def overlayrect(self):
+        w = 50*self.fontx
+        h = 15*self.fonty
+        return ((self.surfacex-w)//2, (self.surfacey-h)//2, w, h)
+    def overlayvisiblerows(self):
+        #box height minus two border rows, a title row and a separator row
+        return self.overlayrect()[3]//self.fonty-4
+    def overlaydrawtext(self, x, y, text, fgcolor, bgcolor):
+        textsurface, textrect = self.font.render(text, fgcolor=fgcolor, bgcolor=bgcolor)
+        self.overlaysurface.blit(textsurface, (x, y))
+        return
+    def renderoverlay(self):
+        (ox, oy, w, h) = self.overlayrect()
+        cols = w//self.fontx-4
+        self.overlaysurface.fill(color=self.overlayfgcolor)
+        self.overlaysurface.fill(color=self.overlaybgcolor, rect=(self.fontx, self.fonty, w-2*self.fontx, h-2*self.fonty))
+        if self.overlay == "transfer":
+            self.rendertransfer(cols)
+            return
+        if self.overlay == "filepicker":
+            title = f"Send file: {self.overlaydir}"
+            if len(title) > cols:
+                title = "..."+title[3-cols:]
+            rows = [name+"/" if isdir else name for (name, isdir) in self.overlayentries]
+        else:
+            title = "Choose protocol"
+            rows = [label for (label, forceprotocol) in self.overlayprotocols]
+        self.overlaydrawtext(2*self.fontx, self.fonty, title, self.overlayfgcolor, self.overlaybgcolor)
+        for i in range(self.overlaytop, min(len(rows), self.overlaytop+self.overlayvisiblerows())):
+            y = (3+i-self.overlaytop)*self.fonty
+            if i == self.overlaysel:
+                self.overlaysurface.fill(color=self.overlayselcolor, rect=(2*self.fontx, y, cols*self.fontx, self.fonty))
+                self.overlaydrawtext(2*self.fontx, y, rows[i][:cols], self.overlaybgcolor, self.overlayselcolor)
+            else:
+                self.overlaydrawtext(2*self.fontx, y, rows[i][:cols], self.overlayfgcolor, self.overlaybgcolor)
+        return
+    def formatsize(self, count):
+        for (unit, scale) in (("MiB", 1<<20), ("KiB", 1<<10)):
+            if count >= scale:
+                return f"{count/scale:.1f} {unit}"
+        return f"{int(count)} B"
+    def formatduration(self, seconds):
+        return f"{int(seconds)//60}:{int(seconds)%60:02d}"
+    def rendertransfer(self, cols):
+        xfer = self.overlayxfer
+        if xfer.starttime:
+            elapsed = time.monotonic()-xfer.starttime
+        else:
+            elapsed = 0
+        if elapsed > 0:
+            rate = xfer.acked/elapsed
+        else:
+            rate = 0
+        if rate > 0 and xfer.acked < xfer.size:
+            eta = self.formatduration((xfer.size-xfer.acked)/rate)
+        else:
+            eta = "--:--"
+        if xfer.size:
+            fraction = xfer.acked/xfer.size
+        else:
+            fraction = 1
+        if self.xfer:
+            hint = "Esc or Alt+C to cancel"
+        else:
+            hint = "Press any key to dismiss"
+        lines = {
+            1: f"Sending: {os.path.basename(xfer.path)}",
+            2: f"Protocol: {xfer.protocol}",
+            3: f"Status: {xfer.status}",
+            6: f"{self.formatsize(xfer.acked)} of {self.formatsize(xfer.size)} ({fraction*100:.0f}%)",
+            7: f"{self.formatsize(rate)}/s  elapsed {self.formatduration(elapsed)}  ETA {eta}",
+            8: f"Errors: {xfer.errors}",
+            11: hint,
+            }
+        for (row, text) in lines.items():
+            self.overlaydrawtext(2*self.fontx, row*self.fonty, text[:cols], self.overlayfgcolor, self.overlaybgcolor)
+        self.overlaysurface.fill(color=self.overlaybarcolor, rect=(2*self.fontx, 5*self.fonty, cols*self.fontx, self.fonty))
+        self.overlaysurface.fill(color=self.overlayselcolor, rect=(2*self.fontx, 5*self.fonty, int(cols*self.fontx*fraction), self.fonty))
+        return
+    def refreshoverlaylisting(self):
+        entries = []
+        if os.path.abspath(self.overlaydir) != os.sep:
+            entries.append(("..", True))
+        try:
+            for name in sorted(os.listdir(self.overlaydir)):
+                if name.startswith('.'):
+                    continue
+                entries.append((name, os.path.isdir(os.path.join(self.overlaydir, name))))
+        except OSError as e:
+            print(f"\nCould not list {self.overlaydir}: {e}")
+        self.overlayentries = entries
+        return
+    def openfilepicker(self):
+        (ox, oy, w, h) = self.overlayrect()
+        self.overlaysurface = pygame.Surface((w, h))
+        self.overlaydir = "."
+        self.refreshoverlaylisting()
+        self.overlay = "filepicker"
+        self.overlaysel = 0
+        self.overlaytop = 0
+        return
+    def closeoverlay(self):
+        pygame.time.set_timer(self.timerevent, 0)
+        self.overlay = None
+        self.overlaysurface = None
+        self.overlayxfer = None
+        return
+    def starttransfer(self, index):
+        (label, forceprotocol) = self.overlayprotocols[index]
+        kwargs = dict(path=self.overlaypickedpath, action="send", endpoint=self.endpoint)
+        if forceprotocol:
+            kwargs["forceprotocol"] = forceprotocol
+        try:
+            self.xfer = XferXmodem(**kwargs)
+        except OSError as e:
+            print(f"\nCould not open {self.overlaypickedpath}: {e}")
+            return
+        self.overlayxfer = self.xfer
+        #rate and ETA must keep ticking between remote events, and while stalled
+        pygame.time.set_timer(self.timerevent, 250)
         return
     def loop(self):
         while True:
@@ -602,6 +781,13 @@ class Term(object):
             else:
                 self.screen.blit(pygame.transform.scale(self.surface, (self.surfacex*self.scale, self.surfacey*self.scale)), (0, 0))
             self.screen.fill(color=self.getcursorcolor(), rect=(self.getcursorx()*self.scale, self.getcursory()*self.scale, self.fontx*self.scale, self.fonty*self.scale))
+            if self.overlay:
+                self.renderoverlay()
+                (ox, oy, w, h) = self.overlayrect()
+                if self.scale == 1:
+                    self.screen.blit(self.overlaysurface, (ox, oy))
+                else:
+                    self.screen.blit(pygame.transform.scale(self.overlaysurface, (w*self.scale, h*self.scale)), (ox*self.scale, oy*self.scale))
             pygame.display.flip()
         pygame.quit()
         return
