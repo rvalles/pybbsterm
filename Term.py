@@ -141,14 +141,22 @@ class Term(object):
         self.overlaypickedpath = None
         self.overlayxfer = None
         self.timerevent = pygame.event.custom_type()
+        self.bbsentry = None
+        self.autotyped = False
+        self.autotypequeue = b''
+        self.autotypeevent = pygame.event.custom_type()
         self.overlayprotocols = [
             ("XMODEM (auto)", None),
             ("XMODEM-1K", "xmodem-1k"),
             ("XMODEM (plain)", "xmodem")
             ]
         return
+    def setbbsentry(self, entry):
+        self.bbsentry = entry
+        return
     def attach(self, endpoint):
         self.endpoint = endpoint
+        self.autotyped = False
         try:
             endpoint.setuploop(readevent=self.readevent, closeevent=self.closeevent)
         except OSError as e:
@@ -522,6 +530,10 @@ class Term(object):
             self.capture = open(capturefilepath, "wb")
         return
     def processkeyboardinput(self, key, mod):
+        if self.autotypequeue:
+            self.autotypequeue = b''
+            pygame.time.set_timer(self.autotypeevent, 0)
+            print("\nAutotype cancelled.")
         if self.overlay:
             self.processoverlayinput(key, mod)
             return
@@ -549,6 +561,9 @@ class Term(object):
                 if key==ord('s'):
                     self.openfilepicker()
                     return
+                if key==ord('l'):
+                    self.startautotype()
+                    return
             if mod & pygame.KMOD_SHIFT:
                 if key==pygame.K_ESCAPE:
                     self.endpoint.close()
@@ -572,6 +587,40 @@ class Term(object):
             if data := self.keyboardtranslator.translate(key, mod):
                 self.endpoint.write(data)
                 return
+        return
+    def startautotype(self):
+        if not self.bbsentry:
+            print("\nNo BBS directory entry for this connection.")
+            return
+        if self.autotyped:
+            print("\nAlready autotyped once for this connection.")
+            return
+        login = self.bbsentry.get("login")
+        if not login:
+            print(f"\nNo login stored for {self.bbsentry['name']}.")
+            return
+        sequence = login+"\r"
+        password = self.bbsentry.get("password")
+        if password:
+            sequence += password+"\r"
+        self.autotyped = True
+        self.autotypequeue = sequence.encode(self.encoding)
+        self.sendautotypebyte()
+        return
+    def sendautotypebyte(self):
+        if not self.endpoint or not self.autotypequeue:
+            self.autotypequeue = b''
+            return
+        byte = self.autotypequeue[:1]
+        self.autotypequeue = self.autotypequeue[1:]
+        self.endpoint.write(byte)
+        if not self.autotypequeue:
+            return
+        if byte == b'\r':
+            delay = self.bbsentry.get("linedelay", 1000)
+        else:
+            delay = self.bbsentry.get("chardelay", 200)
+        pygame.time.set_timer(self.autotypeevent, delay, loops=1)
         return
     def processoverlayinput(self, key, mod):
         if self.overlay == "transfer":
@@ -766,8 +815,11 @@ class Term(object):
                         self.xfer = None
                 else:
                     self.processoutput(event.data)
+            if event.type==self.autotypeevent:
+                self.sendautotypebyte()
             if event.type==self.closeevent:
                 self.endpoint = False
+                self.autotypequeue = b''
                 if self.xfer:
                     self.xfer.cancel()
                     self.xfer = None
