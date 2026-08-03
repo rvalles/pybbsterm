@@ -2,8 +2,30 @@
 import os
 import sys
 import argparse
+import BbsDb
+def parsetcp(spec):
+    param = spec.split(':')
+    if len(param) > 2:
+        print("Malformed hostname.")
+        sys.exit(2)
+    if len(param) > 1:
+        return (param[0], int(param[1]))
+    return (param[0], 23)
+def parseserial(spec):
+    param = spec.split(',')
+    if len(param) > 2:
+        print("Serial: Too many colons.")
+        sys.exit(2)
+    if len(param) > 1:
+        return (param[0], int(param[1]))
+    return (param[0], 115200)
 def main():
     parser = argparse.ArgumentParser(description="ANSI-BBS terminal.")
+    parser.add_argument('-b', '--bbs', dest='bbs', action='store', metavar='hash|name', help="connect using a stored directory entry")
+    parser.add_argument('-l', '--list', dest='list', action='store_true', help="list stored directory entries and exit")
+    parser.add_argument('--save', dest='save', action='store', metavar='hash|name', help="save/update a directory entry instead of connecting")
+    parser.add_argument('--login', dest='login', action='store', metavar='user', help="set the login on the entry being saved")
+    parser.add_argument('--password', dest='password', action='store_true', help="prompt for the password of the entry being saved")
     parser.add_argument('-s', '--serial', dest='serial', action='store', metavar='dev[,rate]', help="attach to a serial port")
     parser.add_argument('-t', '--tcp', dest='tcp', action='store', metavar='host[:port]', help="make a TCP connection")
     parser.add_argument('-r', '--replay', dest='replay', action='store', metavar='logfile', help="replay a capture log")
@@ -17,32 +39,74 @@ def main():
         term = Term()
         print(f"Color schemes available: {term.setcolorscheme(args.colorscheme)}")
         sys.exit(2)
-    endpoints = {'serial', 'tcp', 'replay'}.intersection({k: v for k, v in vars(parser.parse_args()).items() if v is not None})
+    if args.list:
+        entries = BbsDb.load()
+        if not entries:
+            print(f"No directory entries. Expected database at {BbsDb.path()}")
+            sys.exit(0)
+        for entry in entries:
+            if entry["type"] in ("tcp", "serial"):
+                kind = entry["type"]
+            else:
+                kind = entry["type"]+"!" #no transport for it, needs hand editing
+            if not entry.get("login"):
+                creds = ""
+            elif entry.get("password"):
+                creds = "[login+pass]"
+            else:
+                creds = "[login]"
+            print(f"{BbsDb.key(entry['name'])}  {kind:<7} {BbsDb.describe(entry):<28} {entry['name']:<24} {creds}")
+        sys.exit(0)
+    if args.save:
+        entries = BbsDb.load()
+        entry = BbsDb.find(entries, args.save)
+        if not entry:
+            if len(args.save) == 8 and all(c in "0123456789abcdefABCDEF" for c in args.save):
+                print(f"No entry with hash {args.save}. A hash can only update an existing entry, since it carries no name.")
+                sys.exit(2)
+            entry = {"name": args.save, "type": "tcp", "address": "", "port": 23}
+            entries.append(entry)
+            print(f"Creating entry {args.save!r}.")
+        if args.tcp:
+            (entry["address"], entry["port"]) = parsetcp(args.tcp)
+            entry["type"] = "tcp"
+        if args.serial:
+            (entry["address"], entry["port"]) = parseserial(args.serial)
+            entry["type"] = "serial"
+        if args.login:
+            entry["login"] = args.login
+        if args.password:
+            import getpass
+            entry["password"] = getpass.getpass(f"Password for {entry['name']}: ")
+        BbsDb.save(entries)
+        print(f"Saved {entry['name']!r} [{BbsDb.key(entry['name'])}] {entry['type']} {BbsDb.describe(entry)} to {BbsDb.path()}")
+        sys.exit(0)
+    endpoints = {'serial', 'tcp', 'replay', 'bbs'}.intersection({k: v for k, v in vars(args).items() if v is not None})
     if len(endpoints) != 1:
         parser.print_usage()
         sys.exit(2)
-    if args.serial:
-        serialparam = args.serial.split(',')
-        if len(serialparam) > 2:
-            print("Serial: Too many colons.")
+    bbsentry = None
+    if args.bbs:
+        bbsentry = BbsDb.find(BbsDb.load(), args.bbs)
+        if not bbsentry:
+            print(f"No directory entry matching {args.bbs!r}. Try --list.")
             sys.exit(2)
-        serialdev = serialparam[0]
-        if len(serialparam) > 1:
-            serialrate = int(serialparam[1])
+        if bbsentry["type"] == "tcp":
+            from EndpointTCP import EndpointTCP
+            endpoint = EndpointTCP(host=bbsentry["address"], port=bbsentry.get("port", 23))
+        elif bbsentry["type"] == "serial":
+            from EndpointSerial import EndpointSerial
+            endpoint = EndpointSerial(device=bbsentry["address"], rate=bbsentry.get("port", 115200))
         else:
-            serialrate = 115200
+            print(f"Entry {bbsentry['name']!r} uses transport {bbsentry['type']!r}, which pybbsterm cannot speak.")
+            print(f"Edit {BbsDb.path()} and give it type tcp or serial, or: --save {BbsDb.key(bbsentry['name'])} -t host:port")
+            sys.exit(2)
+    if args.serial:
+        (serialdev, serialrate) = parseserial(args.serial)
         from EndpointSerial import EndpointSerial
         endpoint = EndpointSerial(device=serialdev, rate=serialrate)
     if args.tcp:
-        tcpparam = args.tcp.split(':')
-        if len(tcpparam) > 2:
-            print("Malformed hostname.")
-            sys.exit(2)
-        host = tcpparam[0]
-        if len(tcpparam) > 1:
-            port = int(tcpparam[1])
-        else:
-            port = 23
+        (host, port) = parsetcp(args.tcp)
         from EndpointTCP import EndpointTCP
         endpoint = EndpointTCP(host=host, port=port)
     if args.replay:
@@ -94,6 +158,9 @@ def main():
             print(f"Color schemes available: {result}")
             sys.exit(2)
         del result
+    if bbsentry:
+        term.setbbsentry(bbsentry)
+        print(f"Directory entry: {bbsentry['name']} [{BbsDb.key(bbsentry['name'])}]")
     term.attach(endpoint)
     term.loop()
     return
