@@ -505,13 +505,13 @@ class Term(object):
             self.autotypequeue = b''
             pygame.time.set_timer(self.autotypeevent, 0)
             print("\nAutotype cancelled.")
-        if self.overlay:
-            self.processoverlayinput(key, mod)
-            return
         if mod & pygame.KMOD_ALT:
             if key==ord('x'):
                 pygame.event.post(pygame.event.Event(pygame.QUIT))
                 return
+        if self.overlay:
+            self.processoverlayinput(key, mod)
+            return
         if mod & pygame.KMOD_CTRL:
             if key==pygame.K_PLUS or key==pygame.K_KP_PLUS or key==pygame.K_PAGEUP:
                 self.scale += 1
