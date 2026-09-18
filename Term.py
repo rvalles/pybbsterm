@@ -589,7 +589,7 @@ class Term(object):
             delay = self.bbsentry.get("linedelay", 1000)
         else:
             delay = self.bbsentry.get("chardelay", 200)
-        pygame.time.set_timer(self.autotypeevent, delay, loops=1)
+        pygame.time.set_timer(self.autotypeevent, max(delay, 1), loops=1) #0 would disable the timer
         return
     def processoverlayinput(self, key, mod):
         if self.overlay == "transfer":
