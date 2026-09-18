@@ -295,15 +295,8 @@ class Term(object):
             if len(params) > 2:
                 print(f"CS H invalid params: {params}")
                 return
-            if not len(params[0]):
-                p1 = 1
-                p2 = 1
-            else:
-                p1 = int(params[0])
-                if len(params) == 2:
-                    p2 = int(params[1]) if params[1] else 1
-                else:
-                    p2 = 1
+            p1 = int(params[0]) if params[0] else 1
+            p2 = int(params[1]) if len(params) == 2 and params[1] else 1
             self.cursory = min(max(p1, 1), self.rows)
             self.cursorx = min(max(p2, 1), self.cols)
             #print(f"CS {chr(ord(cmd))} set row: {p1} col: {p2}")
