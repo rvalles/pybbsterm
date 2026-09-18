@@ -242,53 +242,20 @@ class Term(object):
         if not all(byte in b'0123456789;' for byte in data):
             print(f"CS non-numeric params: {data} cmd: {cmd}")
             return
-        if cmd == b'A': #Cursor Up
+        if cmd in (b'A', b'B', b'C', b'D'): #Cursor Up/Down/Right/Left
             params = data.split(b';')
             if len(params) != 1:
-                print(f"CS A invalid params: {params} data: {data}")
+                print(f"CS {cmd} invalid params: {params} data: {data}")
                 return
-            if not len(params[0]):
-                p1 = 1
+            p1 = max(int(params[0]), 1) if params[0] else 1 #0 means 1, as in ECMA-48
+            if cmd == b'A':
+                self.cursory = max(self.cursory-p1, 1)
+            elif cmd == b'B':
+                self.cursory = min(self.cursory+p1, self.rows)
+            elif cmd == b'C':
+                self.cursorx = min(self.cursorx+p1, self.cols)
             else:
-                p1 = int(params[0])
-            self.cursory = max(self.cursory-p1, 1)
-            #print(f"CS A {p1}")
-            return
-        if cmd == b'B': #Cursor Down
-            params = data.split(b';')
-            if len(params) != 1:
-                print(f"CS B invalid params: {params} data: {data}")
-                return
-            if not len(params[0]):
-                p1 = 1
-            else:
-                p1 = int(params[0])
-            self.cursory = min(self.cursory+p1, self.rows)
-            #print(f"CS B {p1}")
-            return
-        if cmd == b'C': #Cursor Right
-            params = data.split(b';')
-            if len(params) != 1:
-                print(f"CS C invalid params: {params} data: {data}")
-                return
-            if not len(params[0]):
-                p1 = 1
-            else:
-                p1 = int(params[0])
-            self.cursorx = min(self.cursorx+p1, self.cols)
-            #print(f"CS C {p1}")
-            return
-        if cmd == b'D': #Cursor Left
-            params = data.split(b';')
-            if len(params) != 1:
-                print(f"CS D invalid params: {params} data: {data}")
-                return
-            if not len(params[0]):
-                p1 = 1
-            else:
-                p1 = int(params[0])
-            self.cursorx = max(self.cursorx-p1, 1)
-            #print(f"CS D {p1}")
+                self.cursorx = max(self.cursorx-p1, 1)
             return
         if cmd == b'H' or cmd == b'f': #Cursor Position
             params = data.split(b';')
