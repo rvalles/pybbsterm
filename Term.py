@@ -496,6 +496,9 @@ class Term(object):
                 #print("BS!")
                 self.cursorx = max(1,self.cursorx-1)
                 continue
+            if byte == 9: #HT: fixed stops every 8 columns, stops at the right margin
+                self.cursorx = min((self.cursorx-1)//8*8+9, self.cols)
+                continue
             if byte == 7:
                 if self.bell == "stdout":
                     print("BELL!!!"+'\a')
