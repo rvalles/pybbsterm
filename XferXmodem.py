@@ -24,13 +24,21 @@ class XferXmodem(object):
         self.size = os.fstat(self.fh.fileno()).st_size
         self.acked = 0
         self.errors = 0
+        self.cans = 0
         self.protocol = "XMODEM"
         self.status = "Waiting for receiver"
         self.starttime = None #set once handshaking is over, to keep rate honest
         return
     def processrecv(self, recv):
         for byte in recv:
-            self.recvhandler(byte.to_bytes(1, byteorder='big'))
+            byte = byte.to_bytes(1, byteorder='big')
+            if byte == b'\x18': #CAN, the receiver aborts with two or more in a row
+                self.cans += 1
+                if self.cans >= 2:
+                    self.abort("Cancelled by receiver")
+                continue
+            self.cans = 0
+            self.recvhandler(byte)
         return self.done
     def handshake(self, recv):
         if recv == b'C' and not self.forceprotocol=="xmodem": #xmodem-crc
@@ -90,11 +98,15 @@ class XferXmodem(object):
             print(f'Waiteotack extraneous recv: {recv}.')
         return
     def cancel(self):
+        self.abort("Cancelled")
+        self.endpoint.write(b'\x18\x18') #CAN CAN
+        return
+    def abort(self, status):
         if self.fh:
             self.fh.close()
             self.fh = None
-        self.endpoint.write(b'\x18\x18') #CAN CAN
-        self.status = "Cancelled"
+        self.done = True
+        self.status = status
         return
     def prepareblock(self):
         if self.xmodem1k:
