@@ -383,8 +383,9 @@ class Term(object):
                 return
             p1 = int(params[0]) if params[0] else 0
             if p1 == 6: #Request active cursor position
-                response = self.CSI + str(self.cursory) + ';' + str(self.cursorx) + 'R'
-                self.endpoint.write(response.encode(self.encoding))
+                if self.endpoint: #a read can still land after a failed send posted the close event
+                    response = self.CSI + str(self.cursory) + ';' + str(self.cursorx) + 'R'
+                    self.endpoint.write(response.encode(self.encoding))
                 return
             print(f"CS n unimpl p1={p1}")
             return
