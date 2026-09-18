@@ -235,6 +235,8 @@ class Term(object):
         else:
             return self.color[0][self.fgcolor]
     def getbgcolor(self):
+        if self.blink: #nothing blinks here: the bit selects the bright background instead, as the spec allows
+            return self.color[1][self.bgcolor]
         return self.color[0][self.bgcolor]
     def getcursorx(self):
         return self.fontx*(self.cursorx-1)
@@ -340,11 +342,8 @@ class Term(object):
                     print("CS m Dim Intensity requested, bright instead.")
                     self.bright = True
                     continue
-                if pX == 5:
-                    print("CS m Blink (slow) requested, not handled.")
-                    continue
-                if pX == 6:
-                    print("CS m Blink (fast) requested, not handled.")
+                if pX == 5 or pX == 6: #Blink, slow or fast
+                    self.blink = True
                     continue
                 if pX == 7: #Negative Image - Reverses FG and BG	
                     self.fgcolor, self.bgcolor = self.bgcolor, self.fgcolor
