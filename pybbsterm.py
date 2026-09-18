@@ -33,6 +33,8 @@ def main():
     parser.add_argument('--font', dest='font', action='store', metavar='font[,size]', help="request font by name and size ")
     parser.add_argument('--fontfile', dest='fontfile', action='store', metavar='fontfile[,size]', help="load font file with size")
     args = parser.parse_args()
+    if (args.login or args.password) and not args.save:
+        parser.error("--login and --password only apply with --save")
     #print(vars(args))
     if args.colorscheme == "help":
         from Term import Term
