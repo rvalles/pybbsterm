@@ -384,7 +384,8 @@ class Term(object):
                     self.fgcolor, self.bgcolor = self.bgcolor, self.fgcolor
                     continue
                 if pX == 8: #Concealed characters. Sets the FG to the BG
-                    self.bgcolor = self.fgcolor
+                    self.fgcolor = self.bgcolor
+                    self.bright = False #the bg attribute carries no intensity bit
                     continue
                 if pX == 10: #Not ANSI-BBS: Set font to default font.
                     print("CS m Default font requested, not handled.")
