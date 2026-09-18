@@ -500,6 +500,8 @@ class Term(object):
         return
     def processkeyboardinput(self, key, mod):
         if self.autotypequeue:
+            if key==ord('l') and mod & pygame.KMOD_ALT: #a key repeat of the chord that started it
+                return
             self.autotypequeue = b''
             pygame.time.set_timer(self.autotypeevent, 0)
             print("\nAutotype cancelled.")
