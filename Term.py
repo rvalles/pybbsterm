@@ -8,6 +8,11 @@ import os
 from XferXmodem import XferXmodem
 class Term(object):
     CSI = '\x1b[' #ESC[
+    controlglyphs = { #CP437 pictures for the control-range bytes not executed as controls, which the codec decodes as C0
+        0x01: '☺', 0x02: '☻', 0x03: '♥', 0x04: '♦', 0x05: '♣', 0x06: '♠', 0x0b: '♂', 0x0e: '♫', 0x0f: '☼',
+        0x10: '►', 0x11: '◄', 0x12: '↕', 0x13: '‼', 0x14: '¶', 0x15: '§', 0x16: '▬', 0x17: '↨',
+        0x18: '↑', 0x19: '↓', 0x1a: '→', 0x1c: '∟', 0x1d: '↔', 0x1e: '▲', 0x1f: '▼', 0x7f: '⌂'
+        }
     overlayfgcolor = (255, 255, 255)
     overlaybgcolor = (0, 0, 128)
     overlayselcolor = (0, 168, 168)
@@ -221,8 +226,9 @@ class Term(object):
         self.bgcolor = self.bgcolordefault
         return scheme
     def translate(self, byte):
-        char = byte.decode(self.encoding)
-        return char
+        if byte[0] in self.controlglyphs:
+            return self.controlglyphs[byte[0]]
+        return byte.decode(self.encoding)
     def getfgcolor(self):
         if self.bright:
             return self.color[1][self.fgcolor]
