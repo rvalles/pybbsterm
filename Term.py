@@ -150,6 +150,12 @@ class Term(object):
         self.autotyped = False
         self.autotypequeue = b''
         self.autotypeevent = pygame.event.custom_type()
+        self.heldkey = None
+        self.heldmod = 0
+        self.keyrepeatable = False
+        self.keyrepeatdelay = 500
+        self.keyrepeatinterval = 50
+        self.keyrepeatevent = pygame.event.custom_type() #pygame's own repeat arrives untranslated under sdl2-compat
         self.overlayprotocols = [
             ("XMODEM (auto)", None),
             ("XMODEM-1K", "xmodem-1k"),
@@ -500,9 +506,8 @@ class Term(object):
             self.capture = open(capturefilepath, "wb")
         return
     def processkeyboardinput(self, key, mod):
+        self.keyrepeatable = False #set by the actions that are meant to repeat while the key is held
         if self.autotypequeue:
-            if key==ord('l') and mod & pygame.KMOD_ALT: #a key repeat of the chord that started it
-                return
             self.autotypequeue = b''
             pygame.time.set_timer(self.autotypeevent, 0)
             print("\nAutotype cancelled.")
@@ -541,15 +546,19 @@ class Term(object):
                     self.endpoint.close()
                     return
                 elif key==pygame.K_F1:
+                    self.keyrepeatable = True
                     self.endpoint.user(1)
                     return
                 elif key==pygame.K_F2:
+                    self.keyrepeatable = True
                     self.endpoint.user(2)
                     return
                 elif key==pygame.K_F3:
+                    self.keyrepeatable = True
                     self.endpoint.user(3)
                     return
                 elif key==pygame.K_F4:
+                    self.keyrepeatable = True
                     self.endpoint.user(4)
                     return
                 elif key==pygame.K_F12:
@@ -557,6 +566,7 @@ class Term(object):
                     return
             #rest of events go to keyb translator
             if data := self.keyboardtranslator.translate(key, mod):
+                self.keyrepeatable = True
                 self.endpoint.write(data)
                 return
         return
@@ -610,6 +620,7 @@ class Term(object):
         else:
             count = len(self.overlayprotocols)
         if key==pygame.K_UP or key==pygame.K_DOWN:
+            self.keyrepeatable = True
             if key==pygame.K_UP:
                 self.overlaysel = max(self.overlaysel-1, 0)
             else:
@@ -799,7 +810,16 @@ class Term(object):
                 print(f"Commands seen: {b''.join(self.controlsequencecmdseen)}")
             if event.type==pygame.KEYDOWN:
                 #print(f"keyb input mod: {event.mod}, key: {event.key}")
+                self.heldkey = event.key
+                self.heldmod = event.mod
                 self.processkeyboardinput(event.key, event.mod)
+                pygame.time.set_timer(self.keyrepeatevent, self.keyrepeatdelay if self.keyrepeatable else 0, loops=1)
+            if event.type==self.keyrepeatevent and self.heldkey:
+                self.processkeyboardinput(self.heldkey, self.heldmod)
+                pygame.time.set_timer(self.keyrepeatevent, self.keyrepeatinterval if self.keyrepeatable else 0, loops=1)
+            if event.type==pygame.KEYUP and event.key == self.heldkey:
+                self.heldkey = None
+                pygame.time.set_timer(self.keyrepeatevent, 0)
             if self.scale == 1:
                 self.screen.blit(self.surface, (0, 0))
             else:
