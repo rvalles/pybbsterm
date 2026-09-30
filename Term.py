@@ -820,6 +820,8 @@ class Term(object):
             if event.type==pygame.KEYUP and event.key == self.heldkey:
                 self.heldkey = None
                 pygame.time.set_timer(self.keyrepeatevent, 0)
+            if event.type==pygame.MOUSEWHEEL and event.y: #one arrow per wheel event; the button 4/5 emulation arrives mangled under sdl2-compat
+                self.processkeyboardinput(pygame.K_UP if event.y > 0 else pygame.K_DOWN, 0)
             if self.scale == 1:
                 self.screen.blit(self.surface, (0, 0))
             else:
