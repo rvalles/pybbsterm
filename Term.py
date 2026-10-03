@@ -355,7 +355,8 @@ class Term(object):
             params = data.split(b';')
             if not len(params[0]):
                 params[0] = b'0'
-            for param in params:
+            values = iter(params)
+            for param in values:
                 pX = int(param) if param else 0
                 #print(f"CS m pX: {pX}")
                 if pX == 0: #Default attribute, white on black
@@ -382,6 +383,12 @@ class Term(object):
                     continue
                 if pX == 25: #Steady (not blinking)
                     self.blink = False
+                    continue
+                if pX == 38 or pX == 48: #extended colour, not ANSI-BBS: skip its arguments so they are not read as attributes
+                    self.logunhandled(cmd, param)
+                    selector = next(values, b'')
+                    for _ in range({5: 1, 2: 3}.get(int(selector or 0), 0)): #5;index or 2;r;g;b
+                        next(values, None)
                     continue
                 if pX >= 30 and pX <= 37: #Set foreground color
                     self.fgcolor = pX%10
