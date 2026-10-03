@@ -265,7 +265,7 @@ class Term(object):
         if cmd in b'ABCD@LMPSTXZ': #sequences taking a single count
             params = data.split(b';')
             if len(params) != 1:
-                print(f"CS {cmd} invalid params: {params} data: {data}")
+                self.logunhandled(cmd, data)
                 return
             p1 = min(max(int(params[0]), 1), max(self.cols, self.rows)) if params[0] else 1 #0 means 1, as in ECMA-48; the cap keeps pixel offsets in range
             (x, y) = (self.getcursorx(), self.getcursory())
@@ -297,7 +297,7 @@ class Term(object):
         if cmd == b'H' or cmd == b'f': #Cursor Position
             params = data.split(b';')
             if len(params) > 2:
-                print(f"CS H invalid params: {params}")
+                self.logunhandled(cmd, data)
                 return
             p1 = int(params[0]) if params[0] else 1
             p2 = int(params[1]) if len(params) == 2 and params[1] else 1
@@ -308,7 +308,7 @@ class Term(object):
         if cmd == b'J': #Erase in Page
             params = data.split(b';')
             if len(params) > 1:
-                print(f"CS J invalid params: {params}")
+                self.logunhandled(cmd, data)
                 return
             if len(params[0]):
                 p1 = int(params[0])
@@ -328,12 +328,12 @@ class Term(object):
                 self.cursory = 1
                 self.surface.fill(color=self.getbgcolor())
                 return
-            print(f"CS J unimpl p1={p1}")
+            self.logunhandled(cmd, data)
             return
         if cmd == b'K': #Erase in Line
             params = data.split(b';')
             if len(params) > 1:
-                print(f"CS K invalid params: {params}")
+                self.logunhandled(cmd, data)
                 return
             if len(params[0]):
                 p1 = int(params[0])
@@ -349,7 +349,7 @@ class Term(object):
             if p1 == 2: #Erase entire line
                 self.surface.fill(color=self.getbgcolor(), rect=(0, self.getcursory(), self.fontx*self.cols, self.fonty))
                 return
-            print(f"CS K unimpl p1={p1}")
+            self.logunhandled(cmd, data)
             return
         if cmd == b'm': #Select Graphic Rendition
             params = data.split(b';')
@@ -377,9 +377,6 @@ class Term(object):
                     self.fgcolor = self.bgcolor
                     self.bright = False #the bg attribute carries no intensity bit
                     continue
-                if pX == 10: #Not ANSI-BBS: Set font to default font.
-                    print("CS m Default font requested, not handled.")
-                    continue
                 if pX == 2 or pX == 22: #Dim or Normal intensity: there is no dim state, so both clear bright
                     self.bright = False
                     continue
@@ -399,12 +396,12 @@ class Term(object):
                     self.bgcolor = self.bgcolordefault
                     continue
                 else:
-                    print(f"CS m unimpl pX={pX}")
+                    self.logunhandled(cmd, param) #per value, since the rest of the list still applies
             return
         if cmd == b'n': #Device Status Report
             params = data.split(b';')
             if len(params) != 1:
-                print(f"CS n invalid params: {params}")
+                self.logunhandled(cmd, data)
                 return
             p1 = int(params[0]) if params[0] else 0
             if p1 == 6: #Request active cursor position
@@ -412,18 +409,18 @@ class Term(object):
                     response = self.CSI + str(self.cursory) + ';' + str(self.cursorx) + 'R'
                     self.endpoint.write(response.encode(self.encoding))
                 return
-            print(f"CS n unimpl p1={p1}")
+            self.logunhandled(cmd, data)
             return
         if cmd == b's': #Save Current Cursor Position
             if len(data):
-                print(f"CS s invalid params: {data}")
+                self.logunhandled(cmd, data)
                 return
             self.cursorsavedx = self.cursorx
             self.cursorsavedy = self.cursory
             return
         if cmd == b'u': #Restore Cursor Position
             if len(data):
-                print(f"CS u invalid params: {data}")
+                self.logunhandled(cmd, data)
                 return
             if self.cursorsavedx is not None: #with nothing saved the cursor stays, per the spec
                 self.cursorx = self.cursorsavedx
