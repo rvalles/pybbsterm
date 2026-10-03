@@ -131,6 +131,7 @@ class Term(object):
         self.controlsequence = False
         self.controlsequencedata = b''
         self.controlsequencecmdseen = set()
+        self.controlsequenceunhandled = set()
         self.capture = False
         self.endpoint = False
         self.scale = 1
@@ -253,8 +254,13 @@ class Term(object):
         return self.getfgcolor()
     def processcontrol(self, cmd, data):
         #print(f"CS ESC[{data.decode(self.encoding)}{cmd.decode(self.encoding)}")
-        if not all(byte in b'0123456789;' for byte in data):
-            print(f"CS non-numeric params: {data} cmd: {cmd}")
+        params = data.rstrip(bytes(range(0x20, 0x30))) #intermediate bytes trail the parameter bytes
+        private = params[:1] in (b'<', b'=', b'>', b'?') #ANSI-BBS leaves these extensions to other documents
+        if any(byte < 0x30 for byte in params) or (not private and any(byte > 0x3b for byte in params)):
+            print(f"CS illegal sequence: {data} cmd: {cmd}") #intermediate before a parameter, or <=>? after a digit
+            return
+        if private or params != data or b':' in params: #legal but not implemented: extension, intermediate bytes or colon subvalues
+            self.logunhandled(cmd, data)
             return
         if cmd in (b'A', b'B', b'C', b'D'): #Cursor Up/Down/Right/Left
             params = data.split(b';')
@@ -409,7 +415,12 @@ class Term(object):
             self.cursorx = self.cursorsavedx
             self.cursory = self.cursorsavedy
             return
-        print(f"CS unknown CMD: {cmd} parameters: {data}")
+        self.logunhandled(cmd, data)
+        return
+    def logunhandled(self, cmd, data):
+        if (cmd, data) not in self.controlsequenceunhandled: #legal sequences are ignored; log each distinct one once
+            self.controlsequenceunhandled.add((cmd, data))
+            print(f"CS unhandled: ESC[{data.decode(self.encoding)}{cmd.decode(self.encoding)}")
         return
     def processoutput(self, data):
         for byte in data:
