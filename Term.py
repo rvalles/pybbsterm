@@ -120,8 +120,8 @@ class Term(object):
         self.eolwrap = True
         self.cursorx = 1 #column is 1-indexed
         self.cursory = 1 #row is 1-indexed
-        self.cursorsavedx = 1
-        self.cursorsavedy = 1
+        self.cursorsavedx = None
+        self.cursorsavedy = None
         self.escape = False
         self.setcolorscheme('vga')
         self.blink = False
@@ -425,8 +425,9 @@ class Term(object):
             if len(data):
                 print(f"CS u invalid params: {data}")
                 return
-            self.cursorx = self.cursorsavedx
-            self.cursory = self.cursorsavedy
+            if self.cursorsavedx is not None: #with nothing saved the cursor stays, per the spec
+                self.cursorx = self.cursorsavedx
+                self.cursory = self.cursorsavedy
             return
         self.logunhandled(cmd, data)
         return
