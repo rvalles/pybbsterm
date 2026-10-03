@@ -393,17 +393,10 @@ class Term(object):
                 if pX >= 30 and pX <= 37: #Set foreground color
                     self.fgcolor = pX%10
                     continue
-                if pX == 39: #Not ANSI-BBS: Default foreground color
-                    self.fgcolor = self.fgcolordefault
-                    continue
                 if pX >= 40 and pX <= 47: #Set background color
                     self.bgcolor = pX%10
                     continue
-                if pX == 49: #Not ANSI-BBS: Default background color
-                    self.bgcolor = self.bgcolordefault
-                    continue
-                else:
-                    self.logunhandled(cmd, param) #per value, since the rest of the list still applies
+                self.logunhandled(cmd, param) #per value, since the rest of the list still applies
             return
         if cmd == b'n': #Device Status Report
             params = data.split(b';')
