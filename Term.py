@@ -472,7 +472,8 @@ class Term(object):
                     self.controlsequence = True
                     continue
                 if byte != 0x1b:
-                    print(f"Unrecognized escape sequence: ESC {byte.to_bytes(1, byteorder='big')}")
+                    if byte < 0x40 or byte > 0x7e: #legal two-byte functions are ignored silently, illegal ones made known
+                        print(f"Illegal escape sequence: ESC {byte.to_bytes(1, byteorder='big')}")
                     continue
             if byte == 0x1b:
                 self.escape = True
