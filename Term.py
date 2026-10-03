@@ -367,10 +367,6 @@ class Term(object):
                 if pX == 1: #Bright Intensity
                     self.bright = True
                     continue
-                if pX == 2: #Dim Intensity
-                    print("CS m Dim Intensity requested, bright instead.")
-                    self.bright = True
-                    continue
                 if pX == 5 or pX == 6: #Blink, slow or fast
                     self.blink = True
                     continue
@@ -384,7 +380,7 @@ class Term(object):
                 if pX == 10: #Not ANSI-BBS: Set font to default font.
                     print("CS m Default font requested, not handled.")
                     continue
-                if pX == 22: #Normal intensity
+                if pX == 2 or pX == 22: #Dim or Normal intensity: there is no dim state, so both clear bright
                     self.bright = False
                     continue
                 if pX == 25: #Steady (not blinking)
