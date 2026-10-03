@@ -262,20 +262,37 @@ class Term(object):
         if private or params != data or b':' in params: #legal but not implemented: extension, intermediate bytes or colon subvalues
             self.logunhandled(cmd, data)
             return
-        if cmd in (b'A', b'B', b'C', b'D'): #Cursor Up/Down/Right/Left
+        if cmd in b'ABCD@LMPSTXZ': #sequences taking a single count
             params = data.split(b';')
             if len(params) != 1:
                 print(f"CS {cmd} invalid params: {params} data: {data}")
                 return
-            p1 = max(int(params[0]), 1) if params[0] else 1 #0 means 1, as in ECMA-48
-            if cmd == b'A':
+            p1 = min(max(int(params[0]), 1), max(self.cols, self.rows)) if params[0] else 1 #0 means 1, as in ECMA-48; the cap keeps pixel offsets in range
+            (x, y) = (self.getcursorx(), self.getcursory())
+            if cmd == b'A': #Cursor Up
                 self.cursory = max(self.cursory-p1, 1)
-            elif cmd == b'B':
+            elif cmd == b'B': #Cursor Down
                 self.cursory = min(self.cursory+p1, self.rows)
-            elif cmd == b'C':
+            elif cmd == b'C': #Cursor Right
                 self.cursorx = min(self.cursorx+p1, self.cols)
-            else:
+            elif cmd == b'D': #Cursor Left
                 self.cursorx = max(self.cursorx-p1, 1)
+            elif cmd == b'@': #Insert Character
+                self.shiftregion(x, y, self.surfacex-x, self.fonty, p1*self.fontx, 0)
+            elif cmd == b'P': #Delete Character
+                self.shiftregion(x, y, self.surfacex-x, self.fonty, -p1*self.fontx, 0)
+            elif cmd == b'L': #Insert Line
+                self.shiftregion(0, y, self.surfacex, self.surfacey-y, 0, p1*self.fonty)
+            elif cmd == b'M': #Delete Line
+                self.shiftregion(0, y, self.surfacex, self.surfacey-y, 0, -p1*self.fonty)
+            elif cmd == b'S': #Scroll Up
+                self.shiftregion(0, 0, self.surfacex, self.surfacey, 0, -p1*self.fonty)
+            elif cmd == b'T': #Scroll Down
+                self.shiftregion(0, 0, self.surfacex, self.surfacey, 0, p1*self.fonty)
+            elif cmd == b'X': #Erase Character, the surface edge stops it at the end of the line
+                self.surface.fill(color=self.getbgcolor(), rect=(x, y, p1*self.fontx, self.fonty))
+            else: #Cursor Backward Tabulation, to the previous 8-column stop but not past column 1
+                self.cursorx = max(((self.cursorx-2)//8-p1+1)*8+1, 1)
             return
         if cmd == b'H' or cmd == b'f': #Cursor Position
             params = data.split(b';')
@@ -421,6 +438,15 @@ class Term(object):
         if (cmd, data) not in self.controlsequenceunhandled: #legal sequences are ignored; log each distinct one once
             self.controlsequenceunhandled.add((cmd, data))
             print(f"CS unhandled: ESC[{data.decode(self.encoding)}{cmd.decode(self.encoding)}")
+        return
+    def shiftregion(self, x, y, w, h, dx, dy):
+        self.surface.set_clip((x, y, w, h))
+        self.surface.scroll(dx, dy) #confined to the clip, and the vacated strip keeps its old pixels
+        if dx:
+            self.surface.fill(color=self.getbgcolor(), rect=(x if dx > 0 else x+w+dx, y, abs(dx), h))
+        if dy:
+            self.surface.fill(color=self.getbgcolor(), rect=(x, y if dy > 0 else y+h+dy, w, abs(dy)))
+        self.surface.set_clip(None)
         return
     def processoutput(self, data):
         for byte in data:
