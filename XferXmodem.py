@@ -1,23 +1,57 @@
 import struct
 import os
 import time
+import hashlib
 from Crc import Crc
+def safename(raw):
+    #remote names can carry directories, drive letters or control characters: keep one plain component
+    if isinstance(raw, bytes):
+        try:
+            raw = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            raw = raw.decode("cp437")
+    name = raw.replace("\\", "/").split("/")[-1]
+    name = "".join("_" if ord(c) < 32 or ord(c) == 127 or c in '<>:"|?*' else c for c in name).strip(" .")
+    return name[:200] or "unnamed.bin"
+def freename(directory, name):
+    (stem, ext) = os.path.splitext(name)
+    n = 0
+    while True:
+        candidate = os.path.join(directory, f"{stem}-{n}{ext}" if n else name)
+        if not os.path.exists(candidate) and not os.path.exists(candidate+".part"):
+            return candidate
+        n += 1
 class XferXmodem(object):
     headerattempts = 3 #a lost header looks exactly like a refused one, so allow two resends before giving up on YMODEM
+    strictnames = {"ymodem": "YMODEM", "xmodem-1k": "XMODEM-1K", "xmodem-crc": "XMODEM-CRC", "xmodem": "XMODEM checksum"}
     def __init__(self, **kwargs):
-        if (not "action" in kwargs) or (not "paths" in kwargs) or (not "endpoint" in kwargs):
+        if (not "action" in kwargs) or (not "endpoint" in kwargs):
             raise ValueError()
         self.action = kwargs["action"]
         if not self.action in ["send", "receive"]:
             raise ValueError()
-        if self.action != "send":
-            raise ValueError() #FIXME
+        required = ("paths",) if self.action == "send" else ("directory", "stamp", "source")
+        if not all(key in kwargs for key in required):
+            raise ValueError()
         self.endpoint = kwargs["endpoint"]
-        self.forceprotocol = kwargs.get("forceprotocol") #xmodem, xmodem-crc, xmodem-1k, ymodem or ymodem-fallback
+        self.forceprotocol = kwargs.get("forceprotocol") #send: xmodem, xmodem-crc, xmodem-1k, ymodem or ymodem-fallback; receive: ymodem, xmodem-1k, xmodem-crc or xmodem
+        self.logger = kwargs.get("logger") #called with one dict per file, for the transfer log
+        self.errors = 0
+        self.cans = 0
+        self.senttime = 0
+        self.leftover = b''
+        self.done = False
+        self.starttime = None #set once handshaking is over, to keep rate honest
+        if self.action == "send":
+            self.setupsend(kwargs["paths"])
+        else:
+            self.setupreceive(kwargs["directory"], kwargs["stamp"], kwargs["source"], kwargs.get("name"))
+        return
+    def setupsend(self, paths):
         self.ymodem = self.forceprotocol in ("ymodem", "ymodem-fallback")
-        self.fallback = self.forceprotocol == "ymodem-fallback" and len(kwargs["paths"]) == 1 #XMODEM carries a single file
+        self.fallback = self.forceprotocol == "ymodem-fallback" and len(paths) == 1 #XMODEM carries a single file
         self.files = []
-        for path in kwargs["paths"]:
+        for path in paths:
             fh = open(path, "rb")
             st = os.fstat(fh.fileno())
             self.files.append((path, fh, st.st_size, int(st.st_mtime)))
@@ -28,17 +62,14 @@ class XferXmodem(object):
         self.donebytes = 0
         self.fileacked = 0
         self.acked = 0
-        self.errors = 0
-        self.cans = 0
-        self.senttime = 0
-        self.leftover = b''
+        self.filestart = time.time()
+        self.sha = hashlib.sha256()
         self.recvhandler = self.handshake
-        self.done = False
         self.protocol = "YMODEM" if self.ymodem else "XMODEM"
         self.status = "Waiting for receiver"
-        self.starttime = None #set once handshaking is over, to keep rate honest
-        return
     def processrecv(self, recv):
+        if self.action == "receive":
+            return self.processreceive(recv)
         for (i, byte) in enumerate(recv):
             if self.recvhandler == self.waitnext:
                 self.waitnext(recv[i:])
@@ -163,6 +194,8 @@ class XferXmodem(object):
             print(f'Waiteotack extraneous recv: {recv}.')
             return
         self.fh.close()
+        self.fileacked = self.filesize
+        self.logfile("Complete")
         self.donebytes += self.filesize
         self.fileacked = 0
         self.acked = self.donebytes
@@ -172,6 +205,8 @@ class XferXmodem(object):
         self.fileindex += 1
         if self.fileindex < self.filecount:
             (self.path, self.fh, self.filesize, self.filemtime) = self.files[self.fileindex]
+            self.filestart = time.time()
+            self.sha = hashlib.sha256()
             self.status = "Waiting for receiver"
         else:
             self.status = "Ending batch"
@@ -191,13 +226,281 @@ class XferXmodem(object):
             self.status = "Sending header"
         self.sendheader()
         self.recvhandler = self.waitheaderack
+    def setupreceive(self, directory, stamp, source, name):
+        self.monthdir = os.path.join(directory, stamp[:6])
+        self.sessiondir = os.path.join(self.monthdir, f"{stamp}_{source}") #one per YMODEM session, so a batch never meets existing files
+        self.xname = safename(name or f"{stamp}_{source}.bin")
+        self.namedbydefault = False
+        self.ymodem = {None: None, "ymodem": True}.get(self.forceprotocol, False) #None until the first block tells
+        self.xmodemcrc = self.forceprotocol != "xmodem"
+        self.crc = Crc(model="CRC-16/XMODEM")
+        self.allow1k = self.forceprotocol in (None, "ymodem", "xmodem-1k")
+        self.expected = 1 if self.ymodem is False else 0
+        self.file = None
+        self.remote = None
+        self.path = ""
+        self.destination = self.monthdir
+        self.filecount = None
+        self.fileindex = 0
+        self.filesize = None
+        self.fileacked = 0
+        self.size = None
+        self.acked = 0
+        self.batchsize = None
+        self.batchdone = 0
+        self.protocol = "auto (y/xmodem)" if self.ymodem is None else self.strictnames[self.forceprotocol]
+        self.status = "Waiting for sender"
+        self.recent = b''
+        self.blockbuf = bytearray()
+        self.eotpending = False
+        self.retries = 0
+        self.requests = 1
+        self.state = "start"
+        self.lastrecv = time.monotonic()
+        self.sendrequest()
+    def sendrequest(self):
+        self.endpoint.write(b'C' if self.xmodemcrc else b'\x15')
+        self.deadline = time.monotonic()+(3 if self.state == "start" else 10)
+    def tick(self):
+        if self.action != "receive" or self.done:
+            return self.done
+        now = time.monotonic()
+        if self.state == "block":
+            if now-self.lastrecv > 1: #the sender stalled mid-block: drop it and ask again
+                self.state = self.prevstate
+                self.nak()
+            return self.done
+        if now < self.deadline:
+            return self.done
+        if self.state == "start":
+            if self.requests >= 20:
+                self.finish("No sender answered")
+                return True
+            if self.forceprotocol is None and self.requests == 5 and self.xmodemcrc: #a sender ignoring 'C' may only know checksums
+                self.xmodemcrc = False
+            self.requests += 1
+            self.sendrequest()
+        elif self.state == "eot": #the sender did not repeat its EOT: take the first one
+            self.ack()
+            self.completefile()
+        elif self.state == "header": #a sender may end a batch without the empty header
+            if self.retries >= 3:
+                self.finish("Complete")
+            else:
+                self.retries += 1
+                self.sendrequest()
+        else:
+            self.errors += 1
+            self.retries += 1
+            if self.retries >= 10:
+                self.cancel("Sender stopped responding")
+            elif self.expected == 1 and not self.fileacked: #nothing came after the header: repeat the request, a NAK would read as not YMODEM
+                self.sendrequest()
+            else:
+                self.endpoint.write(b'\x15') #NAK
+                self.deadline = now+10
+        return self.done
+    def processreceive(self, recv):
+        if self.state == "start":
+            self.recent = (self.recent+recv)[-64:]
+            if b"**\x18B0" in self.recent: #a ZMODEM sender's autostart header
+                self.cancel("Sender is using ZMODEM, which pybbsterm does not support")
+                return True
+        i = 0
+        while i < len(recv) and not self.done:
+            if self.state == "block":
+                take = recv[i:i+self.blockneed-len(self.blockbuf)]
+                self.blockbuf += take
+                i += len(take)
+                self.lastrecv = time.monotonic()
+                if len(self.blockbuf) == self.blockneed:
+                    self.receiveblock()
+                continue
+            byte = recv[i]
+            i += 1
+            if byte == 0x18: #CAN outside a block; two in a row abort
+                self.cans += 1
+                if self.cans >= 2:
+                    self.finish("Cancelled by sender")
+                continue
+            self.cans = 0
+            if byte in (1, 2): #SOH or STX starts a 128 or 1024 byte block
+                self.blockbuf = bytearray([byte])
+                self.blockneed = 3+(128 if byte == 1 else 1024)+(2 if self.xmodemcrc else 1)
+                self.prevstate = self.state
+                self.state = "block"
+                self.lastrecv = time.monotonic()
+            elif byte == 4: #EOT
+                self.receiveeot()
+            elif self.state == "header" and self.fileindex: #board text instead of a header: the sender is done
+                self.finish("Complete", recv[i-1:])
+                return True
+        if self.done and self.status == "Complete" and not self.leftover: #after a cancel the rest is protocol garbage
+            self.leftover = recv[i:]
+        return self.done
+    def receiveblock(self):
+        buf = bytes(self.blockbuf)
+        self.state = self.prevstate
+        size = 128 if buf[0] == 1 else 1024
+        (num, data, check) = (buf[1], buf[3:3+size], buf[3+size:])
+        if buf[2] != 255-num or check != self.checksum(data):
+            self.nak()
+            return
+        if buf[0] == 2 and not self.allow1k:
+            self.cancel(f"Sender used 1K blocks, but {self.strictnames[self.forceprotocol]} only was chosen")
+            return
+        if self.expected == 0: #a YMODEM header is due
+            if num == 0:
+                self.receiveheader(data)
+                return
+            if num != 1 or self.ymodem is not None:
+                strict = num == 1 and self.forceprotocol == "ymodem" and not self.fileindex
+                self.cancel("Sender started XMODEM, but YMODEM only was chosen" if strict else f"Block {num} came where a YMODEM header was due")
+                return
+            self.ymodem = False #block 1 first: an XMODEM sender
+            self.namedbydefault = True
+            self.expected = 1
+        elif self.expected == 1 and num == 0 and self.file is None:
+            self.cancel(f"Sender started YMODEM, but {self.strictnames[self.forceprotocol]} only was chosen")
+            return
+        if num == (self.expected-1)%256 and (self.expected > 1 or self.file): #a repeat of the block or header just ACKed
+            self.ack()
+            return
+        if num != self.expected%256:
+            self.cancel(f"Block {num} out of sequence, expected {self.expected%256}")
+            return
+        if self.file is None and not self.openfile(None, self.monthdir, self.xname):
+            return
+        if self.ymodem is False:
+            self.protocol = "XMODEM-1K" if size == 1024 or self.protocol == "XMODEM-1K" else ("XMODEM-CRC" if self.xmodemcrc else "XMODEM (sum)")
+        self.writedata(data)
+        self.expected += 1
+        self.eotpending = False
+        self.state = "data"
+        self.ack()
+    def receiveheader(self, data):
+        (name, rest) = data.split(b'\x00', 1)
+        if not name: #an empty pathname ends the batch
+            self.ack()
+            self.finish("Complete" if self.fileindex else "Sender had no files to send")
+            return
+        fields = rest.split(b'\x00', 1)[0].split() #anything after the fields' NUL is ignored; lrzsz puts a block count at the end
+        size = int(fields[0]) if fields and fields[0].isdigit() else None
+        mtime = self.octal(fields[1]) if len(fields) > 1 else None
+        if self.filecount is None and len(fields) > 4 and fields[4].isdigit(): #ZMODEM's files remaining, counting this one
+            self.filecount = self.fileindex+int(fields[4])
+        if self.batchsize is None and len(fields) > 5 and fields[5].isdigit(): #ZMODEM's bytes remaining
+            self.batchsize = self.batchdone+int(fields[5])
+        self.ymodem = True
+        self.protocol = "YMODEM" if self.xmodemcrc else "YMODEM (sum)"
+        if not self.openfile(name, self.sessiondir, safename(name), size, mtime):
+            return
+        self.ack()
+        self.expected = 1
+        self.state = "data"
+        self.sendrequest() #'C' or NAK asks for the data
+    def octal(self, field):
+        try:
+            return int(field, 8) or None #0 means unknown
+        except ValueError:
+            return None
+    def openfile(self, remote, directory, name, size=None, mtime=None):
+        try:
+            os.makedirs(directory, exist_ok=True)
+            final = freename(directory, name)
+            self.file = open(final+".part", "xb")
+        except OSError as e:
+            self.cancel(f"Cannot create a file in {directory}: {e.strerror}")
+            return False
+        if self.starttime is None:
+            self.starttime = time.monotonic()
+        (self.remote, self.final, self.part, self.path, self.destination) = (remote, final, final+".part", final, directory)
+        (self.filesize, self.filemtime, self.fileacked, self.filestart) = (size, mtime, 0, time.time())
+        self.size = self.batchsize if self.batchsize is not None else size
+        self.sha = hashlib.sha256()
+        self.status = "Receiving"
+        return True
+    def writedata(self, data):
+        if self.filesize is not None:
+            data = data[:self.filesize-self.fileacked] #the header's length excludes the padding
+        self.file.write(data)
+        self.sha.update(data)
+        self.fileacked += len(data)
+        self.acked = self.batchdone+self.fileacked
+    def receiveeot(self):
+        if self.file is None:
+            if self.fileindex: #a repeated EOT while we ask for the next header: our ACK was lost
+                self.ack()
+            return
+        if not self.eotpending: #NAK the first EOT, so a noise byte cannot end the file early
+            self.eotpending = True
+            self.endpoint.write(b'\x15')
+            self.state = "eot"
+            self.deadline = time.monotonic()+3
+            return
+        self.ack()
+        self.completefile()
+    def completefile(self):
+        self.file.close()
+        self.file = None
+        if self.filemtime:
+            os.utime(self.part, (self.filemtime, self.filemtime))
+        if os.path.exists(self.final): #taken while we were receiving
+            self.final = freename(os.path.dirname(self.final), os.path.basename(self.final))
+        os.rename(self.part, self.final)
+        self.path = self.final
+        self.logfile("Complete")
+        self.fileindex += 1
+        self.batchdone += self.fileacked
+        if self.ymodem:
+            self.expected = 0
+            self.retries = 0
+            self.state = "header"
+            self.status = "Waiting for the next file"
+            self.sendrequest() #ask for the next header
+        else:
+            self.finish("Complete")
+    def ack(self):
+        self.endpoint.write(b'\x06')
+        self.retries = 0
+        self.deadline = time.monotonic()+10
+    def nak(self):
+        self.errors += 1
+        self.retries += 1
+        if self.retries >= 10:
+            self.cancel("Too many errors")
+            return
+        if self.state in ("start", "header"):
+            self.sendrequest()
+        else:
+            self.endpoint.write(b'\x15')
+            self.deadline = time.monotonic()+10
+    def checksum(self, data):
+        if self.xmodemcrc:
+            return struct.pack(">H", self.crc.crc(data))
+        return struct.pack("B", sum(data)%256)
+    def logfile(self, status):
+        if not self.logger:
+            return
+        if self.action == "send":
+            (remote, local, sha) = (os.fsencode(os.path.basename(self.path)) if self.ymodem else None, self.path, self.sha.hexdigest() if status == "Complete" else None)
+        else:
+            (remote, local, sha) = (self.remote, self.final if status == "Complete" else self.part, self.sha.hexdigest())
+        self.logger(dict(start=self.filestart, end=time.time(), direction=self.action, protocol=self.protocol, file=self.fileindex+1, files=self.filecount, status=status, remote=remote, local=local, bytes=self.fileacked, announced=self.filesize, sha256=sha, errors=self.errors))
     def cancel(self, status="Cancelled"):
         self.finish(status)
-        self.endpoint.write(b'\x18\x18') #CAN CAN
+        self.endpoint.write(b'\x18'*8) #CAN; two abort, more survive a corrupted one
         return
     def finish(self, status, leftover=b''):
-        for (path, fh, size, mtime) in self.files:
-            fh.close()
+        if self.action == "send":
+            if status != "Complete" and self.fileindex < self.filecount:
+                self.logfile(status)
+            for (path, fh, size, mtime) in self.files:
+                fh.close()
+        elif self.file: #keep the partial file as .part
+            self.file.close()
+            self.file = None
+            self.logfile(status)
         self.done = True
         self.status = status
         self.leftover = leftover
@@ -206,14 +509,12 @@ class XferXmodem(object):
         buf = self.fh.read(1024 if self.xmodem1k else 128)
         if not buf: #true EOF, not a short final block
             return False
+        self.sha.update(buf)
         self.setblock(buf, 128 if len(buf) <= 128 else 1024) #a short tail fits a 128-byte block
         return True
     def setblock(self, buf, blksize):
         buf = buf.ljust(blksize, b'\x00')
-        if self.xmodemcrc:
-            self.cksum = struct.pack(">H", self.crc.crc(buf))
-        else:
-            self.cksum = struct.pack("B", sum(buf)%256)
+        self.cksum = self.checksum(buf)
         self.buf = buf
     def sendblock(self):
         print(f'Sending block {self.blkno}', end='\r', flush=True)
