@@ -22,6 +22,8 @@ class EndpointReplay(object):
     def close(self):
         self.fh.close()
         return
+    def describe(self):
+        return f"replay:{self.path}"
     def user(self, callno):
         if callno==0:
             pygame.event.post(pygame.event.Event(self.closeevent))

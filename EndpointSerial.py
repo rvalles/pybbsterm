@@ -47,6 +47,8 @@ class EndpointSerial(object):
             serial.close()
             pygame.event.post(pygame.event.Event(self.closeevent))
         return
+    def describe(self):
+        return f"serial:{self.serialdev}@{self.serialrate}"
     def user(self, callno):
         print(f"Unimplemented endpoint user function {callno}.")
         return
