@@ -5,7 +5,8 @@ import threading
 import struct
 import time
 import os
-from XferXmodem import XferXmodem
+import Dirs
+from XferXmodem import XferXmodem, safename, freename
 class Term(object):
     CSI = '\x1b[' #ESC[
     controlglyphs = { #CP437 pictures for the control-range bytes not executed as controls, which the codec decodes as C0
@@ -147,6 +148,12 @@ class Term(object):
         self.overlaypicked = []
         self.overlaymarked = set()
         self.overlaychoices = []
+        self.overlaymode = "send"
+        self.overlaytext = ""
+        self.overlaypurpose = None
+        self.overlaystamp = None
+        self.overlayreceive = None
+        self.transferpeer = "-"
         self.overlayxfer = None
         self.timerevent = pygame.event.custom_type()
         self.bbsentry = None
@@ -165,6 +172,13 @@ class Term(object):
             ("XMODEM (auto)", None),
             ("XMODEM-1K", "xmodem-1k"),
             ("XMODEM (plain)", "xmodem")
+            ]
+        self.receiveprotocols = [
+            ("auto (y/xmodem)", None),
+            ("YMODEM only", "ymodem"),
+            ("XMODEM-1K only", "xmodem-1k"),
+            ("XMODEM-CRC only", "xmodem-crc"),
+            ("XMODEM checksum only", "xmodem")
             ]
         return
     def setbbsentry(self, entry):
@@ -577,6 +591,9 @@ class Term(object):
                 if key==ord('l'):
                     self.startautotype()
                     return
+                if key==ord('r'):
+                    self.openreceivepicker()
+                    return
             if mod & pygame.KMOD_SHIFT:
                 if key==pygame.K_ESCAPE:
                     self.endpoint.close()
@@ -651,6 +668,15 @@ class Term(object):
                 print("\nTransfer cancelled.")
                 self.closeoverlay()
             return
+        if self.overlay == "nameprompt": #characters arrive as TEXTINPUT, see loop()
+            if key==pygame.K_BACKSPACE:
+                self.keyrepeatable = True
+                self.overlaytext = self.overlaytext[:-1]
+            elif key==pygame.K_RETURN or key==pygame.K_KP_ENTER:
+                self.acceptname()
+            elif key==pygame.K_ESCAPE:
+                self.rejectname()
+            return
         if self.overlay == "filepicker":
             count = len(self.overlayentries)
         else:
@@ -670,7 +696,7 @@ class Term(object):
             self.overlaytop = max(self.overlaytop, self.overlaysel-self.overlayvisiblerows()+1)
             return
         if key==pygame.K_ESCAPE:
-            if self.overlay == "protocolpicker":
+            if self.overlay == "protocolpicker" and self.overlaymode == "send":
                 self.overlay = "filepicker"
                 self.overlaysel = self.overlayfilesel
                 self.overlaytop = self.overlayfiletop
@@ -679,6 +705,9 @@ class Term(object):
             return
         if key==pygame.K_RETURN or key==pygame.K_KP_ENTER:
             if not count:
+                return
+            if self.overlay == "protocolpicker" and self.overlaymode == "receive":
+                self.choosereceive(self.overlaysel)
                 return
             if self.overlay == "protocolpicker":
                 self.starttransfer(self.overlaysel)
@@ -726,6 +755,9 @@ class Term(object):
         if self.overlay == "transfer":
             self.rendertransfer(cols)
             return
+        if self.overlay == "nameprompt":
+            self.renderprompt(h, cols)
+            return
         if self.overlay == "filepicker":
             title = f"Send file: {self.overlaydir}"
             if self.overlaymarked:
@@ -734,6 +766,10 @@ class Term(object):
                 title = "..."+title[3-cols:]
             rows = [("* " if self.overlaypath(name) in self.overlaymarked else "  ")+name+("/" if isdir else "") for (name, isdir) in self.overlayentries]
             hint = " Enter: send  Space: mark  Esc: cancel "
+        elif self.overlaymode == "receive":
+            title = "Receive: choose protocol"
+            rows = [label for (label, forceprotocol) in self.overlaychoices]
+            hint = " Enter: start  Esc: cancel "
         else:
             title = "Choose protocol"
             rows = [label for (label, forceprotocol) in self.overlaychoices]
@@ -765,34 +801,39 @@ class Term(object):
             rate = xfer.acked/elapsed
         else:
             rate = 0
-        if rate > 0 and xfer.acked < xfer.size:
+        if rate > 0 and xfer.size and xfer.acked < xfer.size:
             eta = self.formatduration((xfer.size-xfer.acked)/rate)
         else:
             eta = "--:--"
-        if xfer.size:
+        if xfer.size is None: #XMODEM receives carry no size
+            fraction = None
+        elif xfer.size:
             fraction = xfer.acked/xfer.size
         else:
             fraction = 1
-        name = os.path.basename(xfer.path)
-        if xfer.filecount > 1:
+        name = os.path.basename(xfer.path) or "waiting for the sender"
+        if xfer.filecount and xfer.filecount > 1:
             name += f" ({min(xfer.fileindex+1, xfer.filecount)} of {xfer.filecount})"
         if self.xfer:
             hint = "Esc or Alt+C to cancel"
         else:
             hint = "Press any key to dismiss"
         lines = {
-            1: f"Sending: {name}",
+            1: f"{'Sending' if xfer.action == 'send' else 'Receiving'}: {name}",
             2: f"Protocol: {xfer.protocol}",
             3: f"Status: {xfer.status}",
-            6: f"{self.formatsize(xfer.acked)} of {self.formatsize(xfer.size)} ({fraction*100:.0f}%)",
+            6: f"{self.formatsize(xfer.acked)} received" if fraction is None else f"{self.formatsize(xfer.acked)} of {self.formatsize(xfer.size)} ({fraction*100:.0f}%)",
             7: f"{self.formatsize(rate)}/s  elapsed {self.formatduration(elapsed)}  ETA {eta}",
             8: f"Errors: {xfer.errors}",
             11: hint,
             }
+        if xfer.action == "receive":
+            lines[4] = f"Into: {xfer.destination}" if len(xfer.destination) <= cols-6 else f"Into: ...{xfer.destination[9-cols:]}"
         for (row, text) in lines.items():
             self.overlaydrawtext(2*self.fontx, row*self.fonty, text[:cols], self.overlayfgcolor, self.overlaybgcolor)
-        self.overlaysurface.fill(color=self.overlaybarcolor, rect=(2*self.fontx, 5*self.fonty, cols*self.fontx, self.fonty))
-        self.overlaysurface.fill(color=self.overlayselcolor, rect=(2*self.fontx, 5*self.fonty, int(cols*self.fontx*fraction), self.fonty))
+        if fraction is not None:
+            self.overlaysurface.fill(color=self.overlaybarcolor, rect=(2*self.fontx, 5*self.fonty, cols*self.fontx, self.fonty))
+            self.overlaysurface.fill(color=self.overlayselcolor, rect=(2*self.fontx, 5*self.fonty, int(cols*self.fontx*fraction), self.fonty))
         return
     def refreshoverlaylisting(self):
         entries = []
@@ -811,6 +852,7 @@ class Term(object):
         (ox, oy, w, h) = self.overlayrect()
         self.overlaysurface = pygame.Surface((w, h))
         self.overlaydir = "."
+        self.overlaymode = "send"
         self.overlaymarked = set()
         self.refreshoverlaylisting()
         self.overlay = "filepicker"
@@ -825,7 +867,8 @@ class Term(object):
         return
     def starttransfer(self, index):
         (label, forceprotocol) = self.overlaychoices[index]
-        kwargs = dict(paths=self.overlaypicked, action="send", endpoint=self.endpoint)
+        self.transferpeer = self.endpoint.describe()
+        kwargs = dict(paths=self.overlaypicked, action="send", endpoint=self.endpoint, logger=self.logtransfer)
         if forceprotocol:
             kwargs["forceprotocol"] = forceprotocol
         try:
@@ -837,6 +880,114 @@ class Term(object):
         #rate and ETA must keep ticking between remote events, and while stalled
         pygame.time.set_timer(self.timerevent, 250)
         return
+    def openreceivepicker(self):
+        (ox, oy, w, h) = self.overlayrect()
+        self.overlaysurface = pygame.Surface((w, h))
+        self.overlaymode = "receive"
+        self.overlaychoices = self.receiveprotocols
+        self.overlay = "protocolpicker"
+        self.overlaysel = 0
+        self.overlaytop = 0
+        return
+    def choosereceive(self, index):
+        (label, forceprotocol) = self.overlaychoices[index]
+        self.overlaystamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+        self.overlayreceive = forceprotocol
+        if forceprotocol in (None, "ymodem"): #YMODEM names its own files; auto offers a name only if XMODEM turns up
+            self.startreceive(None)
+            return
+        self.overlaypurpose = "start"
+        self.overlaytext = f"{self.overlaystamp}_{self.transfersource()}.bin"
+        self.overlay = "nameprompt"
+        return
+    def startreceive(self, name):
+        self.transferpeer = self.endpoint.describe()
+        self.xfer = XferXmodem(action="receive", endpoint=self.endpoint, forceprotocol=self.overlayreceive, directory=os.getcwd(), stamp=self.overlaystamp, source=self.transfersource(), name=name, logger=self.logtransfer)
+        self.overlayxfer = self.xfer
+        self.overlay = "transfer"
+        pygame.time.set_timer(self.timerevent, 250) #drives the receiver's timeouts as well as the display
+        return
+    def renderprompt(self, h, cols):
+        if self.overlaypurpose == "start":
+            (title, where, hint) = ("Name the file to receive:", os.path.join(os.getcwd(), self.overlaystamp[:6]), " Enter: start  Esc: back ")
+        else:
+            (title, where, hint) = ("Received. Rename the file?", os.path.dirname(self.overlayxfer.path), " Enter: rename  Esc: keep ")
+        shown = self.overlaytext[1-cols:]
+        self.overlaydrawtext(2*self.fontx, self.fonty, title, self.overlayfgcolor, self.overlaybgcolor)
+        self.overlaysurface.fill(color=self.overlaybarcolor, rect=(2*self.fontx, 3*self.fonty, cols*self.fontx, self.fonty))
+        if shown:
+            self.overlaydrawtext(2*self.fontx, 3*self.fonty, shown, self.overlayfgcolor, self.overlaybarcolor)
+        self.overlaysurface.fill(color=self.overlayselcolor, rect=((2+len(shown))*self.fontx, 3*self.fonty, self.fontx, self.fonty)) #cursor
+        where = f"Into: {where}" if len(where) <= cols-6 else f"Into: ...{where[9-cols:]}"
+        self.overlaydrawtext(2*self.fontx, 5*self.fonty, where, self.overlayfgcolor, self.overlaybgcolor)
+        self.overlaydrawtext(2*self.fontx, h-self.fonty, hint, self.overlaybgcolor, self.overlayfgcolor)
+        return
+    def acceptname(self):
+        if self.overlaypurpose == "start":
+            self.startreceive(self.overlaytext.strip() or None)
+        else:
+            self.renamereceived(self.overlaytext.strip())
+            self.overlay = "transfer"
+        return
+    def rejectname(self):
+        if self.overlaypurpose == "start":
+            self.overlay = "protocolpicker"
+        else: #keep the name it was saved under
+            self.overlay = "transfer"
+        return
+    def renamereceived(self, text):
+        xfer = self.overlayxfer
+        if not text or safename(text) == os.path.basename(xfer.path):
+            return
+        target = freename(os.path.dirname(xfer.path), safename(text))
+        try:
+            os.rename(xfer.path, target)
+        except OSError as e:
+            print(f"\nCould not rename {xfer.path}: {e}")
+            return
+        self.writetransferlog(dict(time=self.isotime(time.time()), dir="rename", local=os.path.abspath(xfer.path), to=os.path.abspath(target)))
+        xfer.path = target
+        return
+    def endtransfer(self):
+        xfer = self.xfer
+        self.xfer = None
+        if xfer.action == "receive" and xfer.namedbydefault and xfer.status == "Complete" and self.overlay == "transfer": #auto found XMODEM: offer a name now
+            self.overlaypurpose = "rename"
+            self.overlaytext = os.path.basename(xfer.path)
+            self.overlay = "nameprompt"
+        if xfer.leftover: #bytes after the transfer's end, such as the BBS's next message
+            self.processoutput(xfer.leftover)
+        return
+    def transfersource(self):
+        if self.bbsentry:
+            label = self.bbsentry["name"]
+        else:
+            (kind, rest) = self.endpoint.describe().split(":", 1)
+            label = rest.rsplit(":", 1)[0] if kind == "tcp" else os.path.basename(rest.split("@")[0])
+        return "".join(c if c.isalnum() or c in "._-" else "_" for c in label)[:40] or "bbs"
+    def logtransfer(self, record):
+        files = record["files"] or "?"
+        self.writetransferlog(dict(start=self.isotime(record["start"]), end=self.isotime(record["end"]), dir=record["direction"], peer=self.transferpeer, bbs=self.bbsentry["name"] if self.bbsentry else None, protocol=record["protocol"], file=f"{record['file']}/{files}", status=record["status"], remote=record["remote"], local=os.path.abspath(record["local"]), bytes=record["bytes"], announced=record["announced"], sha256=record["sha256"], errors=record["errors"]))
+        return
+    def writetransferlog(self, fields):
+        line = " ".join(f"{key}={self.logescape(value)}" for (key, value) in fields.items() if value is not None)
+        print(f"\nTransfer log: {line}")
+        try:
+            os.makedirs(Dirs.statedir(), exist_ok=True)
+            with open(os.path.join(Dirs.statedir(), "transfers.log"), "a") as fh:
+                fh.write(line+"\n")
+        except OSError as e: #a log that cannot be written must not end the session
+            print(f"Could not write the transfer log: {e}")
+        return
+    def logescape(self, value):
+        #one unambiguous token per value: anything but printable ASCII, and the separators, becomes \xNN
+        if isinstance(value, int):
+            return str(value)
+        if isinstance(value, str):
+            value = value.encode("utf-8")
+        return "".join(chr(b) if 0x20 < b < 0x7f and b not in b'\\=' else f"\\x{b:02x}" for b in value)
+    def isotime(self, seconds):
+        return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(seconds))
     def loop(self):
         while True:
             event = pygame.fastevent.wait()
@@ -851,14 +1002,15 @@ class Term(object):
                     self.capture.write(event.data)
                 if self.xfer:
                     if self.xfer.processrecv(event.data):
-                        leftover = self.xfer.leftover #bytes after the transfer's end, such as the BBS's next message
-                        self.xfer = None
-                        if leftover:
-                            self.processoutput(leftover)
+                        self.endtransfer()
                 else:
                     self.processoutput(event.data)
             if event.type==self.autotypeevent:
                 self.sendautotypebyte()
+            if event.type==self.timerevent and self.xfer and self.xfer.tick(): #receive timeouts
+                self.endtransfer()
+            if event.type==pygame.TEXTINPUT and self.overlay == "nameprompt":
+                self.overlaytext = (self.overlaytext+event.text)[:200]
             if event.type==self.closeevent:
                 self.endpoint = False
                 self.autotypequeue = b''
