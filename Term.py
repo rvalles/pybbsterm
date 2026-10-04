@@ -801,7 +801,7 @@ class Term(object):
         return
     def starttransfer(self, index):
         (label, forceprotocol) = self.overlayprotocols[index]
-        kwargs = dict(path=self.overlaypickedpath, action="send", endpoint=self.endpoint)
+        kwargs = dict(paths=[self.overlaypickedpath], action="send", endpoint=self.endpoint)
         if forceprotocol:
             kwargs["forceprotocol"] = forceprotocol
         try:
@@ -827,7 +827,10 @@ class Term(object):
                     self.capture.write(event.data)
                 if self.xfer:
                     if self.xfer.processrecv(event.data):
+                        leftover = self.xfer.leftover #bytes after the transfer's end, such as the BBS's next message
                         self.xfer = None
+                        if leftover:
+                            self.processoutput(leftover)
                 else:
                     self.processoutput(event.data)
             if event.type==self.autotypeevent:
