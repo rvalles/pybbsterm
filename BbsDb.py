@@ -1,10 +1,10 @@
 import os
 import json
+import Dirs
 from Crc import Crc
 crc32 = Crc()
 def path():
-    base = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
-    return os.path.join(base, "pybbsterm", "bbs.json")
+    return os.path.join(Dirs.configdir(), "bbs.json")
 def key(name):
     return f"{crc32.crc(name.encode('utf-8')):08x}"
 def load():
@@ -13,7 +13,7 @@ def load():
         mode = os.stat(dbpath).st_mode
     except OSError:
         return []
-    if mode & 0o077:
+    if os.name != "nt" and mode & 0o077: #Windows reports every file as 0666 and guards access with ACLs instead
         print(f"Refusing to read {dbpath}: mode {mode&0o777:03o} allows group or world access.")
         print(f"Fix it with: chmod 600 {dbpath}")
         return []
