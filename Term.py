@@ -144,7 +144,9 @@ class Term(object):
         self.overlayfilesel = 0
         self.overlayfiletop = 0
         self.overlaysurface = None
-        self.overlaypickedpath = None
+        self.overlaypicked = []
+        self.overlaymarked = set()
+        self.overlaychoices = []
         self.overlayxfer = None
         self.timerevent = pygame.event.custom_type()
         self.bbsentry = None
@@ -158,6 +160,8 @@ class Term(object):
         self.keyrepeatinterval = 50
         self.keyrepeatevent = pygame.event.custom_type() #pygame's own repeat arrives untranslated under sdl2-compat
         self.overlayprotocols = [
+            ("YMODEM, falling back to XMODEM", "ymodem-fallback"),
+            ("YMODEM, no fallback", "ymodem"),
             ("XMODEM (auto)", None),
             ("XMODEM-1K", "xmodem-1k"),
             ("XMODEM (plain)", "xmodem")
@@ -644,13 +648,18 @@ class Term(object):
             if key==pygame.K_ESCAPE or (key==ord('c') and mod & pygame.KMOD_ALT):
                 self.xfer.cancel()
                 self.xfer = None
-                print("\nXMODEM transfer cancelled.")
+                print("\nTransfer cancelled.")
                 self.closeoverlay()
             return
         if self.overlay == "filepicker":
             count = len(self.overlayentries)
         else:
-            count = len(self.overlayprotocols)
+            count = len(self.overlaychoices)
+        if key==pygame.K_SPACE and self.overlay == "filepicker" and count: #mark or unmark a file, then move on like Down
+            (name, isdir) = self.overlayentries[self.overlaysel]
+            if not isdir:
+                self.overlaymarked ^= {self.overlaypath(name)}
+            key = pygame.K_DOWN
         if key==pygame.K_UP or key==pygame.K_DOWN:
             self.keyrepeatable = True
             if key==pygame.K_UP:
@@ -685,13 +694,19 @@ class Term(object):
                 self.overlaysel = 0
                 self.overlaytop = 0
                 return
-            self.overlaypickedpath = os.path.join(self.overlaydir, name)
+            self.overlaypicked = sorted(self.overlaymarked) or [self.overlaypath(name)]
+            if len(self.overlaypicked) == 1:
+                self.overlaychoices = self.overlayprotocols
+            else: #only YMODEM carries several files
+                self.overlaychoices = [(f"YMODEM batch, {len(self.overlaypicked)} files", "ymodem")]
             self.overlayfilesel = self.overlaysel
             self.overlayfiletop = self.overlaytop
             self.overlay = "protocolpicker"
             self.overlaysel = 0
             self.overlaytop = 0
         return
+    def overlaypath(self, name):
+        return os.path.normpath(os.path.join(self.overlaydir, name))
     def overlayrect(self):
         w = 50*self.fontx
         h = 15*self.fonty
@@ -713,13 +728,18 @@ class Term(object):
             return
         if self.overlay == "filepicker":
             title = f"Send file: {self.overlaydir}"
+            if self.overlaymarked:
+                title += f" [{len(self.overlaymarked)} marked]"
             if len(title) > cols:
                 title = "..."+title[3-cols:]
-            rows = [name+"/" if isdir else name for (name, isdir) in self.overlayentries]
+            rows = [("* " if self.overlaypath(name) in self.overlaymarked else "  ")+name+("/" if isdir else "") for (name, isdir) in self.overlayentries]
+            hint = " Enter: send  Space: mark  Esc: cancel "
         else:
             title = "Choose protocol"
-            rows = [label for (label, forceprotocol) in self.overlayprotocols]
+            rows = [label for (label, forceprotocol) in self.overlaychoices]
+            hint = " Enter: send  Esc: back "
         self.overlaydrawtext(2*self.fontx, self.fonty, title, self.overlayfgcolor, self.overlaybgcolor)
+        self.overlaydrawtext(2*self.fontx, h-self.fonty, hint, self.overlaybgcolor, self.overlayfgcolor) #on the bottom border
         for i in range(self.overlaytop, min(len(rows), self.overlaytop+self.overlayvisiblerows())):
             y = (3+i-self.overlaytop)*self.fonty
             if i == self.overlaysel:
@@ -753,12 +773,15 @@ class Term(object):
             fraction = xfer.acked/xfer.size
         else:
             fraction = 1
+        name = os.path.basename(xfer.path)
+        if xfer.filecount > 1:
+            name += f" ({min(xfer.fileindex+1, xfer.filecount)} of {xfer.filecount})"
         if self.xfer:
             hint = "Esc or Alt+C to cancel"
         else:
             hint = "Press any key to dismiss"
         lines = {
-            1: f"Sending: {os.path.basename(xfer.path)}",
+            1: f"Sending: {name}",
             2: f"Protocol: {xfer.protocol}",
             3: f"Status: {xfer.status}",
             6: f"{self.formatsize(xfer.acked)} of {self.formatsize(xfer.size)} ({fraction*100:.0f}%)",
@@ -788,6 +811,7 @@ class Term(object):
         (ox, oy, w, h) = self.overlayrect()
         self.overlaysurface = pygame.Surface((w, h))
         self.overlaydir = "."
+        self.overlaymarked = set()
         self.refreshoverlaylisting()
         self.overlay = "filepicker"
         self.overlaysel = 0
@@ -800,14 +824,14 @@ class Term(object):
         self.overlayxfer = None
         return
     def starttransfer(self, index):
-        (label, forceprotocol) = self.overlayprotocols[index]
-        kwargs = dict(paths=[self.overlaypickedpath], action="send", endpoint=self.endpoint)
+        (label, forceprotocol) = self.overlaychoices[index]
+        kwargs = dict(paths=self.overlaypicked, action="send", endpoint=self.endpoint)
         if forceprotocol:
             kwargs["forceprotocol"] = forceprotocol
         try:
             self.xfer = XferXmodem(**kwargs)
         except OSError as e:
-            print(f"\nCould not open {self.overlaypickedpath}: {e}")
+            print(f"\nCould not open a file for sending: {e}")
             return
         self.overlayxfer = self.xfer
         #rate and ETA must keep ticking between remote events, and while stalled
