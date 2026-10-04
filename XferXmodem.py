@@ -64,6 +64,8 @@ class XferXmodem(object):
         self.acked = 0
         self.filestart = time.time()
         self.sha = hashlib.sha256()
+        self.eots = 0
+        self.waitsince = time.monotonic()
         self.recvhandler = self.handshake
         self.protocol = "YMODEM" if self.ymodem else "XMODEM"
         self.status = "Waiting for receiver"
@@ -81,6 +83,9 @@ class XferXmodem(object):
                     return True
                 continue
             self.cans = 0
+            if self.endtext(byte): #text where only an end-of-transfer reply belongs: the receiver is done and the BBS talks again
+                self.finish("Complete" if self.recvhandler == self.waitheaderack else "End of file not acknowledged", recv[i:])
+                return True
             self.recvhandler(bytes([byte]))
             if self.done:
                 self.leftover = recv[i+1:] #whatever follows belongs to the terminal again
@@ -89,6 +94,12 @@ class XferXmodem(object):
     def stale(self):
         #a request arriving this soon after our block was already in flight, such as a receiver retry; answering it would duplicate the block
         return time.monotonic()-self.senttime < 1
+    def endtext(self, byte):
+        if self.recvhandler == self.waiteotack:
+            return byte not in (0x06, 0x15) and not (byte == 0x43 and self.ymodem and self.xmodemcrc)
+        if self.recvhandler == self.waitheaderack and self.fileindex == self.filecount:
+            return byte not in (0x06, 0x15, self.go[0])
+        return False
     def handshake(self, recv):
         if recv == b'C' and self.forceprotocol != "xmodem":
             self.xmodemcrc = True
@@ -159,6 +170,7 @@ class XferXmodem(object):
         print(f"\nReceiver does not speak YMODEM, falling back to {self.protocol}.")
         self.senddata()
     def senddata(self):
+        self.eots = 0
         self.status = "Sending"
         self.blkno = 1
         if self.prepareblock():
@@ -167,8 +179,15 @@ class XferXmodem(object):
         else: #an empty file has no data blocks
             self.sendeot()
     def sendeot(self):
+        self.eots += 1
         self.endpoint.write(b'\x04') #EOT
+        self.waitsince = time.monotonic()
         self.recvhandler = self.waiteotack
+    def resendeot(self):
+        if self.eots >= 10:
+            self.finish("End of file not acknowledged")
+        else:
+            self.sendeot()
     def waitack(self, recv):
         if recv == b'\x06': #ACK
             self.fileacked = min(self.fileacked+len(self.buf), self.filesize) #buf may be tail padding
@@ -189,8 +208,14 @@ class XferXmodem(object):
             return
         print(f'Waitack extraneous recv {recv}.')
     def waiteotack(self, recv):
+        if recv == b'C' and self.ymodem and self.xmodemcrc: #the receiver already asks for the next header: our EOT arrived, its ACK did not
+            self.waiteotack(b'\x06')
+            self.waitnext(b'C')
+            return
+        if recv == b'\x15': #NAK, often a receiver guarding against an EOT made by line noise
+            self.resendeot()
+            return
         if recv != b'\x06': #ACK
-            self.endpoint.write(b'\x04') #EOT
             print(f'Waiteotack extraneous recv: {recv}.')
             return
         self.fh.close()
@@ -210,6 +235,7 @@ class XferXmodem(object):
             self.status = "Waiting for receiver"
         else:
             self.status = "Ending batch"
+        self.waitsince = time.monotonic()
         self.recvhandler = self.waitnext
     def waitnext(self, rest):
         if b'\x18\x18' in rest: #CAN CAN between files
@@ -226,6 +252,20 @@ class XferXmodem(object):
             self.status = "Sending header"
         self.sendheader()
         self.recvhandler = self.waitheaderack
+    def sendtick(self):
+        #the end of a transfer waits on replies that may never come, such as a lost final ACK
+        if time.monotonic()-self.waitsince < 10:
+            return False
+        if self.recvhandler == self.waiteotack:
+            self.resendeot()
+        elif self.recvhandler == self.waitheaderack and self.fileindex == self.filecount: #every file was acknowledged, the end header is a courtesy
+            self.finish("Complete")
+        elif self.recvhandler == self.waitnext:
+            if self.fileindex < self.filecount:
+                self.finish(f"Receiver stopped after {self.fileindex} of {self.filecount} files")
+            else:
+                self.finish("Complete")
+        return self.done
     def setupreceive(self, directory, stamp, source, name):
         self.monthdir = os.path.join(directory, stamp[:6])
         self.sessiondir = os.path.join(self.monthdir, f"{stamp}_{source}") #one per YMODEM session, so a batch never meets existing files
@@ -262,8 +302,10 @@ class XferXmodem(object):
         self.endpoint.write(b'C' if self.xmodemcrc else b'\x15')
         self.deadline = time.monotonic()+(3 if self.state == "start" else 10)
     def tick(self):
-        if self.action != "receive" or self.done:
-            return self.done
+        if self.done:
+            return True
+        if self.action == "send":
+            return self.sendtick()
         now = time.monotonic()
         if self.state == "block":
             if now-self.lastrecv > 1: #the sender stalled mid-block: drop it and ask again
@@ -524,4 +566,5 @@ class XferXmodem(object):
         self.endpoint.write(self.buf)
         self.endpoint.write(self.cksum)
         self.senttime = time.monotonic()
+        self.waitsince = self.senttime
         return
