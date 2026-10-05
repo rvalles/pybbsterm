@@ -7,6 +7,7 @@ import time
 import os
 import Dirs
 from XferXmodem import XferXmodem, safename, freename
+from Sixel import Sixel, REGISTERS
 class Term(object):
     CSI = '\x1b[' #ESC[
     controlglyphs = { #CP437 pictures for the control-range bytes not executed as controls, which the codec decodes as C0
@@ -133,6 +134,12 @@ class Term(object):
         self.controlsequencedata = b''
         self.controlsequencecmdseen = set()
         self.controlsequenceunhandled = set()
+        self.controlstring = None #"params", "sixel" or "skip" inside ESC P or ESC _ ... ESC \
+        self.controlstringparams = bytearray()
+        self.controlstringesc = False #the last chunk ended in an ESC inside the string
+        self.sixel = True
+        self.sixelscrolling = True #DECSDM reset
+        self.sixelimage = None
         self.capture = False
         self.endpoint = False
         self.scale = 1
@@ -276,6 +283,8 @@ class Term(object):
         private = params[:1] in (b'<', b'=', b'>', b'?') #ANSI-BBS leaves these extensions to other documents
         if any(byte < 0x30 for byte in params) or (not private and any(byte > 0x3b for byte in params)):
             print(f"CS illegal sequence: {data} cmd: {cmd}") #intermediate before a parameter, or <=>? after a digit
+            return
+        if private and self.sixel and params == data and self.sixelcontrol(cmd, params):
             return
         if private or params != data or b':' in params: #legal but not implemented: extension, intermediate bytes or colon subvalues
             self.logunhandled(cmd, data)
@@ -460,8 +469,86 @@ class Term(object):
             self.surface.fill(color=self.getbgcolor(), rect=(x, y if dy > 0 else y+h+dy, w, abs(dy)))
         self.surface.set_clip(None)
         return
+    def sixelcontrol(self, cmd, params):
+        #the queries and the mode that come with sixel; any other private sequence stays unhandled
+        values = params[1:].split(b';')
+        if not all(value.isdigit() or not value for value in values):
+            return False
+        values = [int(value) if value else 0 for value in values]
+        if params[:1] == b'?' and cmd in b'hl' and values == [80]: #DECSDM: set turns sixel scrolling off
+            self.sixelscrolling = cmd == b'l'
+            return True
+        if params[:1] == b'<' and cmd == b'c' and values == [0]: #CTerm Device Attributes: 4 is pixel operations, sixel among them
+            response = "<0;4c"
+        elif params[:1] == b'?' and cmd == b'S' and len(values) > 1: #XTSMGRAPHICS: item, action
+            (item, action) = values[:2]
+            if action not in (1, 2, 3, 4):
+                response = f"?{item};2;0S"
+            elif item == 1: #colour registers, a fixed count
+                response = f"?1;0;{REGISTERS}S"
+            elif item == 2: #sixel geometry, always the whole screen
+                response = f"?2;0;{self.surfacex};{self.surfacey}S"
+            else:
+                response = f"?{item};1;0S"
+        else:
+            return False
+        if self.endpoint: #a read can still land after a failed send posted the close event
+            self.endpoint.write((self.CSI+response).encode(self.encoding))
+        return True
+    def startsixel(self):
+        params = [int(param) if param else 0 for param in self.controlstringparams.split(b';')]
+        (x, y) = (self.getcursorx(), self.getcursory()) if self.sixelscrolling else (0, 0) #with scrolling off the image sits at the top left
+        self.sixelimage = Sixel(self.surface, x, y, params, self.getfgcolor(), self.getbgcolor(), self.sixelscroll, self.sixelscrolling)
+        self.controlstring = "sixel"
+        return
+    def sixelscroll(self, pixels):
+        rows = -(-pixels//self.fonty) #whole text rows, so text stays on its grid
+        self.shiftregion(0, 0, self.surfacex, self.surfacey, 0, -rows*self.fonty)
+        return rows*self.fonty
+    def endcontrolstring(self):
+        if self.sixelimage:
+            bottom = self.sixelimage.finish()
+            self.sixelimage = None
+            if self.sixelscrolling: #the column stays where the image started
+                self.cursory = min(bottom//self.fonty+1, self.rows)
+        self.controlstring = None
+        return
+    def processcontrolstring(self, data):
+        #consumes a DCS or APC string up to its ST and returns what follows
+        if self.controlstringesc:
+            self.controlstringesc = False
+            data = b'\x1b'+data
+        start = 0
+        if self.controlstring == "params":
+            for (i, byte) in enumerate(data):
+                if (48 <= byte <= 57 or byte == 59) and len(self.controlstringparams) < 64: #digits and ;
+                    self.controlstringparams.append(byte)
+                    continue
+                if byte == 113: #q introduces sixel
+                    self.startsixel()
+                    start = i+1
+                else:
+                    self.controlstring = "skip"
+                    start = i
+                break
+            else:
+                return b''
+        end = data.find(b'\x1b', start)
+        if self.sixelimage:
+            self.sixelimage.feed(data[start:end] if end >= 0 else data[start:])
+        if end < 0:
+            return b''
+        if end+1 == len(data): #ST split across chunks
+            self.controlstringesc = True
+            return b''
+        self.endcontrolstring()
+        return data[end+2:] if data[end+1] == 0x5c else data[end:] #any other ESC ends the string and starts a sequence
     def processoutput(self, data):
-        for byte in data:
+        while data: #a DCS or APC string can start mid-chunk and run on across chunks
+            data = self.processcontrolstring(data) if self.controlstring else self.processtext(data)
+        return
+    def processtext(self, data):
+        for (i, byte) in enumerate(data):
             if not byte: #NUL
                 continue
             if self.controlsequence:
@@ -489,6 +576,10 @@ class Term(object):
                 if byte == ord('['):
                     self.controlsequence = True
                     continue
+                if self.sixel and byte in (0x50, 0x5f): #DCS frames sixel; APC frames SyncTERM's pixel operations, which the sixel reply also advertises
+                    self.controlstring = "params" if byte == 0x50 else "skip"
+                    self.controlstringparams = bytearray()
+                    return data[i+1:]
                 if byte != 0x1b:
                     if byte < 0x40 or byte > 0x7e: #legal two-byte functions are ignored silently, illegal ones made known
                         print(f"Illegal escape sequence: ESC {byte.to_bytes(1, byteorder='big')}")
@@ -543,7 +634,7 @@ class Term(object):
                         self.cursory += 1
             else:
                 self.cursorx = min(self.cursorx+1, self.cols)
-        return
+        return b''
     def capturetoggle(self):
         if self.capture:
             self.capture.close()
