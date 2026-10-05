@@ -32,6 +32,7 @@ def main():
     parser.add_argument('--scheme', dest='colorscheme', action='store', metavar='colorscheme', help="pick a color scheme")
     parser.add_argument('--font', dest='font', action='store', metavar='font[,size]', help="request font by name and size ")
     parser.add_argument('--fontfile', dest='fontfile', action='store', metavar='fontfile[,size]', help="load font file with size")
+    parser.add_argument('--no-sixel', dest='sixel', action='store_false', help="neither advertise nor draw sixel graphics, staying strictly ANSI-BBS")
     args = parser.parse_args()
     if (args.login or args.password) and not args.save:
         parser.error("--login and --password only apply with --save")
@@ -142,6 +143,7 @@ def main():
         fontname = fontparam[0]
     from Term import Term
     term = Term()
+    term.sixel = args.sixel
     from KeyboardTranslatorBasic import KeyboardTranslatorBasic
     translator = KeyboardTranslatorBasic()
     term.setkeyboardtranslator(translator)
