@@ -454,11 +454,11 @@ class XferXmodem(object):
         except OSError as e:
             self.cancel(f"Cannot create a file in {directory}: {e.strerror}")
             return False
-        if self.starttime is None:
+        if self.starttime is None or self.batchsize is None: #without a batch total, progress, rate and ETA are the current file's
             self.starttime = time.monotonic()
         (self.remote, self.final, self.part, self.path, self.destination) = (remote, final, final+".part", final, directory)
         (self.filesize, self.filemtime, self.fileacked, self.filestart) = (size, mtime, 0, time.time())
-        self.size = self.batchsize if self.batchsize is not None else size
+        (self.size, self.acked) = (self.batchsize, self.batchdone) if self.batchsize is not None else (size, 0)
         self.sha = hashlib.sha256()
         self.status = "Receiving"
         return True
@@ -468,7 +468,7 @@ class XferXmodem(object):
         self.file.write(data)
         self.sha.update(data)
         self.fileacked += len(data)
-        self.acked = self.batchdone+self.fileacked
+        self.acked = self.fileacked if self.batchsize is None else self.batchdone+self.fileacked
     def receiveeot(self):
         if self.file is None:
             if self.fileindex: #a repeated EOT while we ask for the next header: our ACK was lost
