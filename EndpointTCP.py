@@ -6,7 +6,7 @@ class EndpointTCP(object):
             raise ValueError()
         self.host = kwargs["host"]
         self.port = kwargs["port"]
-        self.sockbufsize = 256
+        self.sockbufsize = 16384
         return
     def setuploop(self, **kwargs):
         if (not "readevent" in kwargs) or (not "closeevent" in kwargs) or (not "readslot" in kwargs):

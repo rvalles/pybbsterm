@@ -19,7 +19,7 @@ class EndpointSerial(object):
         while True:
             self.readslot.acquire() #until Term has taken the previous read
             try:
-                if incoming := self.serial.read(1):
+                if incoming := self.serial.read(self.serial.in_waiting or 1):
                     pygame.event.post(pygame.event.Event(self.readevent, data=incoming))
                 else:
                     break
