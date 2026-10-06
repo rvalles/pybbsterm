@@ -23,7 +23,7 @@ def freename(directory, name):
         n += 1
 class XferXmodem(object):
     headerattempts = 3 #a lost header looks exactly like a refused one, so allow two resends before giving up on YMODEM
-    strictnames = {"ymodem": "YMODEM", "xmodem-1k": "XMODEM-1K", "xmodem-crc": "XMODEM-CRC", "xmodem": "XMODEM checksum"}
+    strictnames = {"ymodem": "YMODEM", "ymodem-g": "YMODEM-G", "xmodem-1k": "XMODEM-1K", "xmodem-crc": "XMODEM-CRC", "xmodem": "XMODEM checksum"}
     def __init__(self, **kwargs):
         if (not "action" in kwargs) or (not "endpoint" in kwargs):
             raise ValueError()
@@ -34,7 +34,7 @@ class XferXmodem(object):
         if not all(key in kwargs for key in required):
             raise ValueError()
         self.endpoint = kwargs["endpoint"]
-        self.forceprotocol = kwargs.get("forceprotocol") #send: xmodem, xmodem-crc, xmodem-1k, ymodem or ymodem-fallback; receive: ymodem, xmodem-1k, xmodem-crc or xmodem
+        self.forceprotocol = kwargs.get("forceprotocol") #send: xmodem, xmodem-crc, xmodem-1k, ymodem, ymodem-fallback or ymodem-g; receive: ymodem, ymodem-g, xmodem-1k, xmodem-crc or xmodem
         self.logger = kwargs.get("logger") #called with one dict per file, for the transfer log
         self.errors = 0
         self.cans = 0
@@ -271,10 +271,12 @@ class XferXmodem(object):
         self.sessiondir = os.path.join(self.monthdir, f"{stamp}_{source}") #one per YMODEM session, so a batch never meets existing files
         self.xname = safename(name or f"{stamp}_{source}.bin")
         self.namedbydefault = False
-        self.ymodem = {None: None, "ymodem": True}.get(self.forceprotocol, False) #None until the first block tells
+        self.ymodem = {None: None, "ymodem": True, "ymodem-g": True}.get(self.forceprotocol, False) #None until the first block tells
         self.xmodemcrc = self.forceprotocol != "xmodem"
+        self.streaming = self.forceprotocol in (None, "ymodem-g") #ask with G; auto falls back to C when no sender answers it
+        self.confirmed = False #some senders take G for C: a stream counts once a block or EOT follows a block we left unACKed
         self.crc = Crc(model="CRC-16/XMODEM")
-        self.allow1k = self.forceprotocol in (None, "ymodem", "xmodem-1k")
+        self.allow1k = self.forceprotocol in (None, "ymodem", "ymodem-g", "xmodem-1k")
         self.expected = 1 if self.ymodem is False else 0
         self.file = None
         self.remote = None
@@ -299,7 +301,7 @@ class XferXmodem(object):
         self.lastrecv = time.monotonic()
         self.sendrequest()
     def sendrequest(self):
-        self.endpoint.write(b'C' if self.xmodemcrc else b'\x15')
+        self.endpoint.write(b'G' if self.streaming else (b'C' if self.xmodemcrc else b'\x15'))
         self.deadline = time.monotonic()+(3 if self.state == "start" else 10)
     def tick(self):
         if self.done:
@@ -316,9 +318,11 @@ class XferXmodem(object):
             return self.done
         if self.state == "start":
             if self.requests >= 20:
-                self.finish("No sender answered")
+                self.finish("No sender answered the YMODEM-G request" if self.forceprotocol == "ymodem-g" else "No sender answered")
                 return True
-            if self.forceprotocol is None and self.requests == 5 and self.xmodemcrc: #a sender ignoring 'C' may only know checksums
+            if self.forceprotocol is None and self.requests == 2 and self.streaming: #a sender ignoring G cannot stream: ask with C
+                self.streaming = False
+            elif self.forceprotocol is None and self.requests == 7 and self.xmodemcrc: #a sender ignoring five C may only know checksums
                 self.xmodemcrc = False
             self.requests += 1
             self.sendrequest()
@@ -338,6 +342,12 @@ class XferXmodem(object):
                 self.cancel("Sender stopped responding")
             elif self.expected == 1 and not self.fileacked: #nothing came after the header: repeat the request, a NAK would read as not YMODEM
                 self.sendrequest()
+            elif self.streaming and not self.confirmed: #one block, then a pause: the sender took G for C and waits for its ACK
+                self.unstream()
+                if not self.done:
+                    self.ack()
+            elif self.streaming: #a stream that stops cannot be resumed
+                self.cancel("Sender stopped mid-stream")
             else:
                 self.endpoint.write(b'\x15') #NAK
                 self.deadline = now+10
@@ -396,8 +406,8 @@ class XferXmodem(object):
                 self.receiveheader(data)
                 return
             if num != 1 or self.ymodem is not None:
-                strict = num == 1 and self.forceprotocol == "ymodem" and not self.fileindex
-                self.cancel("Sender started XMODEM, but YMODEM only was chosen" if strict else f"Block {num} came where a YMODEM header was due")
+                strict = num == 1 and self.forceprotocol in ("ymodem", "ymodem-g") and not self.fileindex
+                self.cancel(f"Sender started XMODEM, but {self.strictnames[self.forceprotocol]} only was chosen" if strict else f"Block {num} came where a YMODEM header was due")
                 return
             self.ymodem = False #block 1 first: an XMODEM sender
             self.namedbydefault = True
@@ -406,7 +416,15 @@ class XferXmodem(object):
             self.cancel(f"Sender started YMODEM, but {self.strictnames[self.forceprotocol]} only was chosen")
             return
         if num == (self.expected-1)%256 and (self.expected > 1 or self.file): #a repeat of the block or header just ACKed
-            self.ack()
+            if self.streaming and not self.confirmed: #a repeat while we stay silent: the sender took G for C and waits for an ACK
+                self.unstream()
+                if self.done:
+                    return
+                self.ack()
+                if not self.fileacked: #it was the header: ask for the data the plain way
+                    self.sendrequest()
+            elif not self.streaming:
+                self.ack()
             return
         if num != self.expected%256:
             self.cancel(f"Block {num} out of sequence, expected {self.expected%256}")
@@ -414,12 +432,20 @@ class XferXmodem(object):
         if self.file is None and not self.openfile(None, self.monthdir, self.xname):
             return
         if self.ymodem is False:
-            self.protocol = "XMODEM-1K" if size == 1024 or self.protocol == "XMODEM-1K" else ("XMODEM-CRC" if self.xmodemcrc else "XMODEM (sum)")
+            onek = size == 1024 or self.protocol.startswith("XMODEM-1K")
+            if self.streaming: #Synchronet streams XMODEM too when asked with G
+                self.protocol = "XMODEM-1K-G" if onek else "XMODEM-G"
+            else:
+                self.protocol = "XMODEM-1K" if onek else ("XMODEM-CRC" if self.xmodemcrc else "XMODEM (sum)")
         self.writedata(data)
         self.expected += 1
         self.eotpending = False
         self.state = "data"
-        self.ack()
+        if self.streaming: #nothing is acknowledged in a stream
+            self.confirmed = self.confirmed or self.expected > 2
+            (self.retries, self.deadline) = (0, time.monotonic()+(10 if self.confirmed else 2))
+        else:
+            self.ack()
     def receiveheader(self, data):
         (name, rest) = data.split(b'\x00', 1)
         if not name: #an empty pathname ends the batch
@@ -434,13 +460,22 @@ class XferXmodem(object):
         if self.batchsize is None and len(fields) > 5 and fields[5].isdigit(): #ZMODEM's bytes remaining
             self.batchsize = self.batchdone+int(fields[5])
         self.ymodem = True
-        self.protocol = "YMODEM" if self.xmodemcrc else "YMODEM (sum)"
+        self.protocol = "YMODEM-G" if self.streaming else ("YMODEM" if self.xmodemcrc else "YMODEM (sum)")
         if not self.openfile(name, self.sessiondir, safename(name), size, mtime):
             return
-        self.ack()
+        if self.streaming: #YMODEM-G answers a header with G alone
+            self.retries = 0
+        else:
+            self.ack()
         self.expected = 1
         self.state = "data"
-        self.sendrequest() #'C' or NAK asks for the data
+        self.sendrequest() #'G', 'C' or NAK asks for the data
+    def unstream(self):
+        if self.forceprotocol == "ymodem-g":
+            self.cancel("Sender does not stream, but YMODEM-G only was chosen")
+            return
+        self.streaming = False
+        self.protocol = {"YMODEM-G": "YMODEM", "XMODEM-G": "XMODEM-CRC", "XMODEM-1K-G": "XMODEM-1K"}[self.protocol]
     def octal(self, field):
         try:
             return int(field, 8) or None #0 means unknown
@@ -474,7 +509,8 @@ class XferXmodem(object):
             if self.fileindex: #a repeated EOT while we ask for the next header: our ACK was lost
                 self.ack()
             return
-        if not self.eotpending: #NAK the first EOT, so a noise byte cannot end the file early
+        self.confirmed = self.confirmed or self.streaming #EOT straight after an unACKed block: the sender did not wait
+        if not self.eotpending and not self.streaming: #NAK the first EOT, so a noise byte cannot end the file early; a stream just ends
             self.eotpending = True
             self.endpoint.write(b'\x15')
             self.state = "eot"
@@ -514,6 +550,8 @@ class XferXmodem(object):
             return
         if self.state in ("start", "header"):
             self.sendrequest()
+        elif self.streaming: #a stream has no way to resend a block
+            self.cancel(f"Bad block in the {self.protocol} stream")
         else:
             self.endpoint.write(b'\x15')
             self.deadline = time.monotonic()+10

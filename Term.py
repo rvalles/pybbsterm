@@ -184,6 +184,7 @@ class Term(object):
         self.receiveprotocols = [
             ("auto (y/xmodem)", None),
             ("YMODEM only", "ymodem"),
+            ("YMODEM-G only", "ymodem-g"),
             ("XMODEM-1K only", "xmodem-1k"),
             ("XMODEM-CRC only", "xmodem-crc"),
             ("XMODEM checksum only", "xmodem")
@@ -985,7 +986,7 @@ class Term(object):
         (label, forceprotocol) = self.overlaychoices[index]
         self.overlaystamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
         self.overlayreceive = forceprotocol
-        if forceprotocol in (None, "ymodem"): #YMODEM names its own files; auto offers a name only if XMODEM turns up
+        if forceprotocol in (None, "ymodem", "ymodem-g"): #YMODEM names its own files; auto offers a name only if XMODEM turns up
             self.startreceive(None)
             return
         self.overlaypurpose = "start"
