@@ -7,6 +7,7 @@ import time
 import os
 import Dirs
 from XferXmodem import XferXmodem, safename, freename
+from XferKermit import XferKermit
 from Sixel import Sixel, REGISTERS
 class Term(object):
     CSI = '\x1b[' #ESC[
@@ -180,15 +181,20 @@ class Term(object):
             ("YMODEM-G", "ymodem-g"),
             ("XMODEM (auto)", None),
             ("XMODEM-1K", "xmodem-1k"),
-            ("XMODEM (plain)", "xmodem")
+            ("XMODEM (plain)", "xmodem"),
+            ("Kermit", "kermit"),
+            ("Kermit RESEND, resume an interrupted upload", "kermit-resend")
             ]
         self.receiveprotocols = [
-            ("auto (y/xmodem)", None),
+            ("auto (kermit/y/xmodem)", None),
             ("YMODEM only", "ymodem"),
             ("YMODEM-G only", "ymodem-g"),
             ("XMODEM-1K only", "xmodem-1k"),
             ("XMODEM-CRC only", "xmodem-crc"),
-            ("XMODEM checksum only", "xmodem")
+            ("XMODEM checksum only", "xmodem"),
+            ("Kermit only", "kermit"),
+            ("Kermit GET from a Kermit server", "kermit-get"),
+            ("Kermit REGET, resume from a Kermit server", "kermit-reget")
             ]
         return
     def setbbsentry(self, entry):
@@ -821,7 +827,7 @@ class Term(object):
             if len(self.overlaypicked) == 1:
                 self.overlaychoices = self.overlayprotocols
             else: #XMODEM carries a single file
-                self.overlaychoices = [(f"YMODEM batch, {len(self.overlaypicked)} files", "ymodem"), (f"YMODEM-G batch, {len(self.overlaypicked)} files", "ymodem-g")]
+                self.overlaychoices = [(f"YMODEM batch, {len(self.overlaypicked)} files", "ymodem"), (f"YMODEM-G batch, {len(self.overlaypicked)} files", "ymodem-g"), (f"Kermit batch, {len(self.overlaypicked)} files", "kermit")]
             self.overlayfilesel = self.overlaysel
             self.overlayfiletop = self.overlaytop
             self.overlay = "protocolpicker"
@@ -966,7 +972,7 @@ class Term(object):
         if forceprotocol:
             kwargs["forceprotocol"] = forceprotocol
         try:
-            self.xfer = XferXmodem(**kwargs)
+            self.xfer = (XferKermit if forceprotocol and forceprotocol.startswith("kermit") else XferXmodem)(**kwargs)
         except OSError as e:
             print(f"\nCould not open a file for sending: {e}")
             return
@@ -987,8 +993,13 @@ class Term(object):
         (label, forceprotocol) = self.overlaychoices[index]
         self.overlaystamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
         self.overlayreceive = forceprotocol
-        if forceprotocol in (None, "ymodem", "ymodem-g"): #YMODEM names its own files; auto offers a name only if XMODEM turns up
+        if forceprotocol in (None, "ymodem", "ymodem-g", "kermit"): #these name their own files; auto offers a name only if XMODEM turns up
             self.startreceive(None)
+            return
+        if forceprotocol in ("kermit-get", "kermit-reget"): #a server has to be told which file
+            self.overlaypurpose = "get"
+            self.overlaytext = ""
+            self.overlay = "nameprompt"
             return
         self.overlaypurpose = "start"
         self.overlaytext = f"{self.overlaystamp}_{self.transfersource()}.bin"
@@ -996,14 +1007,27 @@ class Term(object):
         return
     def startreceive(self, name):
         self.transferpeer = self.endpoint.describe()
-        self.xfer = XferXmodem(action="receive", endpoint=self.endpoint, forceprotocol=self.overlayreceive, directory=os.getcwd(), stamp=self.overlaystamp, source=self.transfersource(), name=name, logger=self.logtransfer)
+        cls = XferKermit if self.overlayreceive and self.overlayreceive.startswith("kermit") else XferXmodem
+        self.xfer = cls(action="receive", endpoint=self.endpoint, forceprotocol=self.overlayreceive, directory=os.getcwd(), stamp=self.overlaystamp, source=self.transfersource(), name=name, logger=self.logtransfer)
         self.overlayxfer = self.xfer
         self.overlay = "transfer"
         pygame.time.set_timer(self.timerevent, 250) #drives the receiver's timeouts as well as the display
         return
+    def startkermit(self, data):
+        #a Kermit sender found by auto or by autodownload: carry on from its Send-Init
+        self.transferpeer = self.endpoint.describe()
+        self.xfer = XferKermit(action="receive", endpoint=self.endpoint, directory=os.getcwd(), stamp=self.overlaystamp, source=self.transfersource(), logger=self.logtransfer)
+        self.overlayxfer = self.xfer
+        self.overlay = "transfer"
+        pygame.time.set_timer(self.timerevent, 250)
+        if self.xfer.processrecv(data):
+            self.endtransfer()
+        return
     def renderprompt(self, h, cols):
         if self.overlaypurpose == "start":
             (title, where, hint) = ("Name the file to receive:", os.path.join(os.getcwd(), self.overlaystamp[:6]), " Enter: start  Esc: back ")
+        elif self.overlaypurpose == "get":
+            (title, where, hint) = ("Remote file to resume:" if self.overlayreceive == "kermit-reget" else "Remote file to get:", os.path.join(os.getcwd(), self.overlaystamp[:6], f"{self.overlaystamp}_{self.transfersource()}"), " Enter: ask the server  Esc: back ")
         else:
             (title, where, hint) = ("Received. Rename the file?", os.path.dirname(self.overlayxfer.path), " Enter: rename  Esc: keep ")
         shown = self.overlaytext[1-cols:]
@@ -1019,12 +1043,15 @@ class Term(object):
     def acceptname(self):
         if self.overlaypurpose == "start":
             self.startreceive(self.overlaytext.strip() or None)
+        elif self.overlaypurpose == "get":
+            if self.overlaytext.strip():
+                self.startreceive(self.overlaytext.strip())
         else:
             self.renamereceived(self.overlaytext.strip())
             self.overlay = "transfer"
         return
     def rejectname(self):
-        if self.overlaypurpose == "start":
+        if self.overlaypurpose in ("start", "get"):
             self.overlay = "protocolpicker"
         else: #keep the name it was saved under
             self.overlay = "transfer"
@@ -1049,6 +1076,9 @@ class Term(object):
             self.overlaypurpose = "rename"
             self.overlaytext = os.path.basename(xfer.path)
             self.overlay = "nameprompt"
+        if xfer.action == "receive" and xfer.handoff == "kermit" and self.overlay == "transfer": #auto found Kermit: its Send-Init is in the leftover
+            self.startkermit(xfer.leftover)
+            return
         if xfer.leftover: #bytes after the transfer's end, such as the BBS's next message
             self.processoutput(xfer.leftover)
         return

@@ -68,11 +68,19 @@ class XferXmodem(object):
         self.eots = 0
         self.waitsince = time.monotonic()
         self.recvhandler = self.handshake
+        self.recent = b''
         self.protocol = "YMODEM-G" if self.streaming else ("YMODEM" if self.ymodem else "XMODEM")
         self.status = "Waiting for receiver"
     def processrecv(self, recv):
         if self.action == "receive":
             return self.processreceive(recv)
+        if self.recvhandler == self.handshake:
+            self.recent = (self.recent+recv)[-64:]
+            if b'\x01# N3' in self.recent: #a Kermit receiver's NAK(0), asking for a Send-Init
+                from XferKermit import errorpacket
+                self.finish(f"Receiver is waiting for Kermit, but {self.protocol} was chosen")
+                self.endpoint.write(errorpacket(self.status))
+                return True
         for (i, byte) in enumerate(recv):
             if self.recvhandler == self.waitnext:
                 self.waitnext(recv[i:])
@@ -326,9 +334,10 @@ class XferXmodem(object):
         self.acked = 0
         self.batchsize = None
         self.batchdone = 0
-        self.protocol = "auto (y/xmodem)" if self.ymodem is None else self.strictnames[self.forceprotocol]
+        self.protocol = "auto (kermit/y/xmodem)" if self.ymodem is None else self.strictnames[self.forceprotocol]
         self.status = "Waiting for sender"
         self.recent = b''
+        self.handoff = None #set to "kermit" when auto finds a Kermit sender, for Term to carry on with
         self.blockbuf = bytearray()
         self.eotpending = False
         self.retries = 0
@@ -389,10 +398,19 @@ class XferXmodem(object):
                 self.deadline = now+10
         return self.done
     def processreceive(self, recv):
-        if self.state == "start":
-            self.recent = (self.recent+recv)[-64:]
+        if self.state == "start" or (self.state == "block" and self.prevstate == "start"): #an SOH may be a Kermit Send-Init rather than a block
+            self.recent = (self.recent+recv)[-192:]
             if b"**\x18B0" in self.recent: #a ZMODEM sender's autostart header
                 self.cancel("Sender is using ZMODEM, which pybbsterm does not support")
+                return True
+            from XferKermit import sendinit, errorpacket #here, as XferKermit imports this module's helpers
+            if (at := sendinit(self.recent)) is not None:
+                if self.forceprotocol is None:
+                    self.handoff = "kermit"
+                    self.finish("Sender is using Kermit", self.recent[at:])
+                else:
+                    self.finish(f"Sender started Kermit, but {self.strictnames[self.forceprotocol]} only was chosen")
+                    self.endpoint.write(errorpacket(self.status))
                 return True
         i = 0
         while i < len(recv) and not self.done:
