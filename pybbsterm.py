@@ -33,6 +33,7 @@ def main():
     parser.add_argument('--font', dest='font', action='store', metavar='font[,size]', help="request font by name and size ")
     parser.add_argument('--fontfile', dest='fontfile', action='store', metavar='fontfile[,size]', help="load font file with size")
     parser.add_argument('--no-sixel', dest='sixel', action='store_false', help="neither advertise nor draw sixel graphics, staying strictly ANSI-BBS")
+    parser.add_argument('--autodownload', dest='autodownload', action='store_true', help="start a Kermit download when the board sends a Send-Init, as C-Kermit's SET TERMINAL AUTODOWNLOAD")
     args = parser.parse_args()
     if (args.login or args.password) and not args.save:
         parser.error("--login and --password only apply with --save")
@@ -144,6 +145,7 @@ def main():
     from Term import Term
     term = Term()
     term.sixel = args.sixel
+    term.autodownload = args.autodownload
     from KeyboardTranslatorBasic import KeyboardTranslatorBasic
     translator = KeyboardTranslatorBasic()
     term.setkeyboardtranslator(translator)

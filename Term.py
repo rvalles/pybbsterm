@@ -7,7 +7,7 @@ import time
 import os
 import Dirs
 from XferXmodem import XferXmodem, safename, freename
-from XferKermit import XferKermit
+from XferKermit import XferKermit, sendinit
 from Sixel import Sixel, REGISTERS
 class Term(object):
     CSI = '\x1b[' #ESC[
@@ -164,6 +164,8 @@ class Term(object):
         self.overlayreceive = None
         self.transferpeer = "-"
         self.overlayxfer = None
+        self.autodownload = False #start a Kermit receive when a Send-Init shows up in the output
+        self.outputtail = b''
         self.timerevent = pygame.event.custom_type()
         self.bbsentry = None
         self.autotyped = False
@@ -553,8 +555,22 @@ class Term(object):
         self.endcontrolstring()
         return data[end+2:] if data[end+1] == 0x5c else data[end:] #any other ESC ends the string and starts a sequence
     def processoutput(self, data):
+        packet = None
+        if self.autodownload and not self.xfer: #a Kermit Send-Init in the output starts a download, as C-Kermit's SET TERMINAL AUTODOWNLOAD
+            tail = self.outputtail+data
+            at = sendinit(tail)
+            if at is None:
+                self.outputtail = tail[-95:] #a Send-Init is 96 bytes at most, and may be split across reads
+            else:
+                (packet, data) = (tail[at:], data[:max(at-len(self.outputtail), 0)])
+                self.outputtail = b''
         while data: #a DCS or APC string can start mid-chunk and run on across chunks
             data = self.processcontrolstring(data) if self.controlstring else self.processtext(data)
+        if packet:
+            (ox, oy, w, h) = self.overlayrect()
+            self.overlaysurface = pygame.Surface((w, h))
+            self.overlaystamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+            self.startkermit(packet)
         return
     def processtext(self, data):
         for (i, byte) in enumerate(data):
