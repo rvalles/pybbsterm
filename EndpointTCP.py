@@ -9,15 +9,17 @@ class EndpointTCP(object):
         self.sockbufsize = 256
         return
     def setuploop(self, **kwargs):
-        if (not "readevent" in kwargs) or (not "closeevent" in kwargs):
+        if (not "readevent" in kwargs) or (not "closeevent" in kwargs) or (not "readslot" in kwargs):
             raise ValueError()
         self.readevent = kwargs["readevent"]
         self.closeevent = kwargs["closeevent"]
+        self.readslot = kwargs["readslot"]
         self.sock = socket.create_connection((self.host, self.port), timeout=5)
         self.sock.settimeout(None) #loop() blocks on recv, a timeout there reads as a disconnect
         return
     def loop(self):
         while True:
+            self.readslot.acquire() #until Term has taken the previous read
             try:
                 if incoming := self.sock.recv(self.sockbufsize):
                     pygame.event.post(pygame.event.Event(self.readevent, data=incoming))
@@ -47,6 +49,7 @@ class EndpointTCP(object):
                 pass
             sock.close()
             pygame.event.post(pygame.event.Event(self.closeevent))
+            self.readslot.release() #a reader waiting for the slot wakes up and ends
         return
     def describe(self):
         return f"tcp:{self.host}:{self.port}"

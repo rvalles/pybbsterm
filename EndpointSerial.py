@@ -8,14 +8,16 @@ class EndpointSerial(object):
         self.serialrate = kwargs['rate']
         return
     def setuploop(self, **kwargs):
-        if (not "readevent" in kwargs) or (not "closeevent" in kwargs):
+        if (not "readevent" in kwargs) or (not "closeevent" in kwargs) or (not "readslot" in kwargs):
             raise ValueError()
         self.readevent = kwargs["readevent"]
         self.closeevent = kwargs["closeevent"]
+        self.readslot = kwargs["readslot"]
         self.serial = serial.Serial(self.serialdev, self.serialrate, exclusive=True)
         return
     def loop(self):
         while True:
+            self.readslot.acquire() #until Term has taken the previous read
             try:
                 if incoming := self.serial.read(1):
                     pygame.event.post(pygame.event.Event(self.readevent, data=incoming))
@@ -46,6 +48,7 @@ class EndpointSerial(object):
                 pass
             serial.close()
             pygame.event.post(pygame.event.Event(self.closeevent))
+            self.readslot.release() #a reader waiting for the slot wakes up and ends
         return
     def describe(self):
         return f"serial:{self.serialdev}@{self.serialrate}"

@@ -130,6 +130,7 @@ class Term(object):
         self.bright = False
         self.readevent = pygame.event.custom_type()
         self.closeevent = pygame.event.custom_type()
+        self.readslot = threading.Semaphore() #one read in flight: a board sending faster than we draw is slowed by TCP, not queued as events
         self.controlsequence = False
         self.controlsequencedata = b''
         self.controlsequencecmdseen = set()
@@ -195,7 +196,7 @@ class Term(object):
         self.endpoint = endpoint
         self.autotyped = False
         try:
-            endpoint.setuploop(readevent=self.readevent, closeevent=self.closeevent)
+            endpoint.setuploop(readevent=self.readevent, closeevent=self.closeevent, readslot=self.readslot)
         except OSError as e:
             print(f"\nCould not connect: {e}")
             self.endpoint = False
@@ -1096,6 +1097,7 @@ class Term(object):
                         self.endtransfer()
                 else:
                     self.processoutput(event.data)
+                self.readslot.release()
             if event.type==self.autotypeevent:
                 self.sendautotypebyte()
             if event.type==self.timerevent and self.xfer and self.xfer.tick(): #receive timeouts
