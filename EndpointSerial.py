@@ -50,6 +50,8 @@ class EndpointSerial(object):
             pygame.event.post(pygame.event.Event(self.closeevent))
             self.readslot.release() #a reader waiting for the slot wakes up and ends
         return
+    def writable(self):
+        return bool(self.serial) and self.serial.out_waiting < 4096 #room left in the output buffer
     def describe(self):
         return f"serial:{self.serialdev}@{self.serialrate}"
     def user(self, callno):

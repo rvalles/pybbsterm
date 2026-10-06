@@ -48,7 +48,8 @@ class XferXmodem(object):
             self.setupreceive(kwargs["directory"], kwargs["stamp"], kwargs["source"], kwargs.get("name"))
         return
     def setupsend(self, paths):
-        self.ymodem = self.forceprotocol in ("ymodem", "ymodem-fallback")
+        self.ymodem = self.forceprotocol in ("ymodem", "ymodem-fallback", "ymodem-g")
+        self.streaming = self.forceprotocol == "ymodem-g" #only ever for a receiver asking with G
         self.fallback = self.forceprotocol == "ymodem-fallback" and len(paths) == 1 #XMODEM carries a single file
         self.files = []
         for path in paths:
@@ -67,7 +68,7 @@ class XferXmodem(object):
         self.eots = 0
         self.waitsince = time.monotonic()
         self.recvhandler = self.handshake
-        self.protocol = "YMODEM" if self.ymodem else "XMODEM"
+        self.protocol = "YMODEM-G" if self.streaming else ("YMODEM" if self.ymodem else "XMODEM")
         self.status = "Waiting for receiver"
     def processrecv(self, recv):
         if self.action == "receive":
@@ -96,29 +97,41 @@ class XferXmodem(object):
         return time.monotonic()-self.senttime < 1
     def endtext(self, byte):
         if self.recvhandler == self.waiteotack:
-            return byte not in (0x06, 0x15) and not (byte == 0x43 and self.ymodem and self.xmodemcrc)
+            return byte not in (0x06, 0x15) and not (byte == self.go[0] and self.ymodem and self.xmodemcrc)
         if self.recvhandler == self.waitheaderack and self.fileindex == self.filecount:
             return byte not in (0x06, 0x15, self.go[0])
         return False
     def handshake(self, recv):
-        if recv == b'C' and self.forceprotocol != "xmodem":
+        if self.streaming: #strict: a receiver asking for anything else was set up for another protocol
+            if recv in (b'C', b'\x15'):
+                self.cancel(f"Receiver asked for {'YMODEM' if recv == b'C' else 'checksum X/YMODEM'}, but YMODEM-G was chosen")
+                return
+            if recv != b'G':
+                print(f'XMODEM handshake extraneous recv {recv}.')
+                return
+            self.xmodemcrc = True
+            self.crc = Crc(model="CRC-16/XMODEM")
+        elif recv == b'C' and self.forceprotocol != "xmodem":
             self.xmodemcrc = True
             self.crc = Crc(model="CRC-16/XMODEM")
         elif recv == b'\x15' and self.forceprotocol not in ("xmodem-crc", "xmodem-1k"): #NAK
             self.xmodemcrc = False
+        elif recv == b'G': #a receiver trying streaming first may still offer C or NAK
+            self.status = "Receiver asks for streaming (G), which was not chosen"
+            return
         else:
             print(f'XMODEM handshake extraneous recv {recv}.')
             return
-        self.go = recv #the receiver's request character, 'C' or NAK
+        self.go = recv #the receiver's request character: 'G', 'C' or NAK
         self.starttime = time.monotonic()
         if self.ymodem:
             self.xmodem1k = True
-            self.protocol = "YMODEM" if self.xmodemcrc else "YMODEM (sum)"
+            self.protocol = "YMODEM-G" if self.streaming else ("YMODEM" if self.xmodemcrc else "YMODEM (sum)")
             print(f"\nStarting {self.protocol} transfer.")
             self.attempts = 1
             self.status = "Sending header"
             self.sendheader()
-            self.recvhandler = self.waitheaderack
+            self.recvhandler = self.headerwait()
             return
         self.xmodem1k = self.forceprotocol == "xmodem-1k"
         self.protocol = "XMODEM-1K" if self.xmodem1k else ("XMODEM-CRC" if self.xmodemcrc else "XMODEM (sum)")
@@ -132,6 +145,9 @@ class XferXmodem(object):
         self.blkno = 0
         self.setblock(data, 128 if len(data) < 128 else 1024)
         self.sendblock()
+    def headerwait(self):
+        #YMODEM-G answers a file's header with G alone; the empty header ending the batch still gets an ACK
+        return self.waitgo if self.streaming and self.fileindex < self.filecount else self.waitheaderack
     def waitheaderack(self, recv):
         if recv == b'\x06': #ACK
             if self.fileindex == self.filecount: #the empty header ending the batch
@@ -173,11 +189,28 @@ class XferXmodem(object):
         self.eots = 0
         self.status = "Sending"
         self.blkno = 1
+        if self.streaming:
+            self.recvhandler = self.waitstream
+            self.streamblocks()
+            return
         if self.prepareblock():
             self.sendblock()
             self.recvhandler = self.waitack
         else: #an empty file has no data blocks
             self.sendeot()
+    def streamblocks(self):
+        #no ACKs to wait for: send what the link takes now, within a time budget, and the rest on later ticks
+        end = time.monotonic()+0.1
+        while time.monotonic() < end and self.endpoint.writable():
+            if not self.prepareblock():
+                self.sendeot()
+                return
+            self.sendblock()
+            self.fileacked = min(self.fileacked+len(self.buf), self.filesize)
+            self.acked = self.donebytes+self.fileacked
+            self.blkno += 1
+    def waitstream(self, recv):
+        print(f'Waitstream extraneous recv {recv}.') #only CAN matters mid-stream, and processrecv takes it
     def sendeot(self):
         self.eots += 1
         self.endpoint.write(b'\x04') #EOT
@@ -208,9 +241,9 @@ class XferXmodem(object):
             return
         print(f'Waitack extraneous recv {recv}.')
     def waiteotack(self, recv):
-        if recv == b'C' and self.ymodem and self.xmodemcrc: #the receiver already asks for the next header: our EOT arrived, its ACK did not
+        if recv == self.go and self.ymodem and self.xmodemcrc: #the receiver already asks for the next header: our EOT arrived, its ACK did not
             self.waiteotack(b'\x06')
-            self.waitnext(b'C')
+            self.waitnext(self.go)
             return
         if recv == b'\x15': #NAK, often a receiver guarding against an EOT made by line noise
             self.resendeot()
@@ -251,8 +284,11 @@ class XferXmodem(object):
         if self.fileindex < self.filecount:
             self.status = "Sending header"
         self.sendheader()
-        self.recvhandler = self.waitheaderack
+        self.recvhandler = self.headerwait()
     def sendtick(self):
+        if self.recvhandler == self.waitstream:
+            self.streamblocks()
+            return self.done
         #the end of a transfer waits on replies that may never come, such as a lost final ACK
         if time.monotonic()-self.waitsince < 10:
             return False

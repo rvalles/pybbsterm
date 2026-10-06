@@ -1,5 +1,6 @@
 import pygame.fastevent
 import socket
+import select
 class EndpointTCP(object):
     def __init__(self, **kwargs):
         if (not "host" in kwargs) or (not "port" in kwargs):
@@ -51,6 +52,9 @@ class EndpointTCP(object):
             pygame.event.post(pygame.event.Event(self.closeevent))
             self.readslot.release() #a reader waiting for the slot wakes up and ends
         return
+    def writable(self):
+        #whether a write would leave without blocking, for senders that stream
+        return bool(self.sock) and bool(select.select([], [self.sock], [], 0)[1])
     def describe(self):
         return f"tcp:{self.host}:{self.port}"
     def user(self, callno):

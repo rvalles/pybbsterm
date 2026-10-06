@@ -22,6 +22,8 @@ class EndpointReplay(object):
     def close(self):
         self.fh.close()
         return
+    def writable(self):
+        return True
     def describe(self):
         return f"replay:{self.path}"
     def user(self, callno):

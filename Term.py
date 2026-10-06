@@ -177,6 +177,7 @@ class Term(object):
         self.overlayprotocols = [
             ("YMODEM, falling back to XMODEM", "ymodem-fallback"),
             ("YMODEM, no fallback", "ymodem"),
+            ("YMODEM-G", "ymodem-g"),
             ("XMODEM (auto)", None),
             ("XMODEM-1K", "xmodem-1k"),
             ("XMODEM (plain)", "xmodem")
@@ -819,8 +820,8 @@ class Term(object):
             self.overlaypicked = sorted(self.overlaymarked) or [self.overlaypath(name)]
             if len(self.overlaypicked) == 1:
                 self.overlaychoices = self.overlayprotocols
-            else: #only YMODEM carries several files
-                self.overlaychoices = [(f"YMODEM batch, {len(self.overlaypicked)} files", "ymodem")]
+            else: #XMODEM carries a single file
+                self.overlaychoices = [(f"YMODEM batch, {len(self.overlaypicked)} files", "ymodem"), (f"YMODEM-G batch, {len(self.overlaypicked)} files", "ymodem-g")]
             self.overlayfilesel = self.overlaysel
             self.overlayfiletop = self.overlaytop
             self.overlay = "protocolpicker"
