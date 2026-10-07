@@ -19,6 +19,23 @@ def parseserial(spec):
     if len(param) > 1:
         return (param[0], int(param[1]))
     return (param[0], 115200)
+def parseextensions(tokens, known, where):
+    #-x's comma-separated names or a directory entry's list: all or none alone, or known names
+    if not isinstance(tokens, list) or not all(isinstance(token, str) for token in tokens):
+        print(f"{where}: extensions must be a list of names, as --save -x writes it.")
+        sys.exit(2)
+    if tokens in (["all"], ["none"]):
+        return set(known) if tokens == ["all"] else set()
+    if "all" in tokens or "none" in tokens:
+        print(f"{where}: all and none stand alone, not in a list of names.")
+        sys.exit(2)
+    unknown = [token for token in tokens if token not in known]
+    if unknown:
+        print(f"{where}: unknown extension {', '.join(map(repr, unknown))}. Known: {', '.join(known)}; -x help describes them.")
+        sys.exit(2)
+    return set(tokens)
+def extensionslabel(value):
+    return ",".join(map(str, value)) if isinstance(value, list) else repr(value) #tolerates a hand-edited entry
 def main():
     parser = argparse.ArgumentParser(description="ANSI-BBS terminal.")
     parser.add_argument('-b', '--bbs', dest='bbs', action='store', metavar='hash|name', help="connect using a stored directory entry")
@@ -33,6 +50,8 @@ def main():
     parser.add_argument('--font', dest='font', action='store', metavar='font[,size]', help="request font by name and size ")
     parser.add_argument('--fontfile', dest='fontfile', action='store', metavar='fontfile[,size]', help="load font file with size")
     parser.add_argument('--no-sixel', dest='sixel', action='store_false', help="neither advertise nor draw sixel graphics, staying strictly ANSI-BBS")
+    parser.add_argument('--no-repeat', dest='repeat', action='store_false', help="ignore REP, which ANSI-BBS2 defines but the original ANSI-BBS does not")
+    parser.add_argument('-x', '--extensions', dest='extensions', action='store', metavar='name,...|all|none|help', help="switch on sequences beyond ANSI-BBS by name, replacing a directory entry's list; -x help lists them")
     parser.add_argument('--autodownload', dest='autodownload', action='store_true', help="start a Kermit download when the board sends a Send-Init, as C-Kermit's SET TERMINAL AUTODOWNLOAD")
     args = parser.parse_args()
     if (args.login or args.password) and not args.save:
@@ -42,6 +61,12 @@ def main():
         from Term import Term
         term = Term()
         print(f"Color schemes available: {term.setcolorscheme(args.colorscheme)}")
+        sys.exit(2)
+    if args.extensions == "help":
+        from Term import Term
+        print("Extensions, off unless named with -x or in a directory entry:")
+        for (name, what) in Term.knownextensions.items():
+            print(f"  {name:<14} {what}")
         sys.exit(2)
     if args.list:
         entries = BbsDb.load()
@@ -59,7 +84,9 @@ def main():
                 creds = "[login+pass]"
             else:
                 creds = "[login]"
-            print(f"{BbsDb.key(entry['name'])}  {kind:<7} {BbsDb.describe(entry):<28} {entry['name']:<24} {creds}")
+            if "extensions" in entry:
+                creds = f"{creds} ext:{extensionslabel(entry['extensions'])}".lstrip()
+            print(f"{BbsDb.key(entry['name'])}  {kind:<7} {BbsDb.describe(entry):<28} {entry['name']:<24} {creds}".rstrip())
         sys.exit(0)
     if args.save:
         entries = BbsDb.load()
@@ -82,8 +109,17 @@ def main():
         if args.password:
             import getpass
             entry["password"] = getpass.getpass(f"Password for {entry['name']}: ")
+        if args.extensions is not None:
+            from Term import Term
+            tokens = list(dict.fromkeys(args.extensions.split(',')))
+            parseextensions(tokens, Term.knownextensions, "-x")
+            if tokens == ["none"]:
+                entry.pop("extensions", None)
+            else:
+                entry["extensions"] = tokens #as given, so all keeps meaning every extension
         BbsDb.save(entries)
-        print(f"Saved {entry['name']!r} [{BbsDb.key(entry['name'])}] {entry['type']} {BbsDb.describe(entry)} to {BbsDb.path()}")
+        ext = f" ext:{extensionslabel(entry['extensions'])}" if "extensions" in entry else ""
+        print(f"Saved {entry['name']!r} [{BbsDb.key(entry['name'])}] {entry['type']} {BbsDb.describe(entry)}{ext} to {BbsDb.path()}")
         sys.exit(0)
     endpoints = {'serial', 'tcp', 'replay', 'bbs'}.intersection({k: v for k, v in vars(args).items() if v is not None})
     if len(endpoints) != 1:
@@ -143,8 +179,16 @@ def main():
             fontsize = float(fontparam[1])
         fontname = fontparam[0]
     from Term import Term
+    if args.extensions is not None:
+        extensions = parseextensions(args.extensions.split(','), Term.knownextensions, "-x")
+    elif bbsentry and "extensions" in bbsentry:
+        extensions = parseextensions(bbsentry["extensions"], Term.knownextensions, f"Entry {bbsentry['name']!r}")
+    else:
+        extensions = set()
     term = Term()
     term.sixel = args.sixel
+    term.repeat = args.repeat
+    term.extensions = extensions
     term.autodownload = args.autodownload
     from KeyboardTranslatorBasic import KeyboardTranslatorBasic
     translator = KeyboardTranslatorBasic()
