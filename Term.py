@@ -11,6 +11,18 @@ from XferKermit import XferKermit, sendinit
 from Sixel import Sixel, REGISTERS
 class Term(object):
     CSI = '\x1b[' #ESC[
+    knownextensions = { #opt-in sequences beyond ANSI-BBS, by the names -x takes
+        "defaultcolors": "SGR 39/49: default foreground and background",
+        "underline": "SGR 4/24: underline on and off",
+        "autowrap": "DECAWM, CSI ?7 h/l: wrapping at the right margin on and off",
+        "cursor": "DECTCEM, CSI ?25 h/l: cursor shown and hidden",
+        "column": "CHA, CSI n G: cursor to column n",
+        "row": "VPA, CSI n d: cursor to row n",
+        "tabs": "CHT, CSI n I: forward n tab stops",
+    }
+    finalextensions = {b'G': "column", b'd': "row", b'I': "tabs"}
+    sgrextensions = {4: "underline", 24: "underline", 39: "defaultcolors", 49: "defaultcolors"}
+    modeextensions = {7: "autowrap", 25: "cursor"}
     controlglyphs = { #CP437 pictures for the control-range bytes not executed as controls, which the codec decodes as C0
         0x01: '☺', 0x02: '☻', 0x03: '♥', 0x04: '♦', 0x05: '♣', 0x06: '♠', 0x0b: '♂', 0x0e: '♫', 0x0f: '☼',
         0x10: '►', 0x11: '◄', 0x12: '↕', 0x13: '‼', 0x14: '¶', 0x15: '§', 0x16: '▬', 0x17: '↨',
@@ -121,6 +133,8 @@ class Term(object):
         self.cols = 80
         self.rows = 25
         self.eolwrap = True
+        self.cursorvisible = True
+        self.underline = False
         self.cursorx = 1 #column is 1-indexed
         self.cursory = 1 #row is 1-indexed
         self.cursorsavedx = None
@@ -136,10 +150,13 @@ class Term(object):
         self.controlsequencedata = b''
         self.controlsequencecmdseen = set()
         self.controlsequenceunhandled = set()
+        self.lastglyph = None #the graphic character REP repeats, while nothing else has come since
         self.controlstring = None #"params", "sixel" or "skip" inside ESC P or ESC _ ... ESC \
         self.controlstringparams = bytearray()
         self.controlstringesc = False #the last chunk ended in an ESC inside the string
         self.sixel = True
+        self.extensions = set() #names from knownextensions, all off by default
+        self.repeat = True #REP, which ANSI-BBS2 defines; --no-repeat keeps to the original spec
         self.sixelscrolling = True #DECSDM reset
         self.sixelimage = None
         self.capture = False
@@ -290,6 +307,7 @@ class Term(object):
         return self.getfgcolor()
     def processcontrol(self, cmd, data):
         #print(f"CS ESC[{data.decode(self.encoding)}{cmd.decode(self.encoding)}")
+        (glyph, self.lastglyph) = (self.lastglyph, None) #REP repeats only a graphic character received right before it
         params = data.rstrip(bytes(range(0x20, 0x30))) #intermediate bytes trail the parameter bytes
         private = params[:1] in (b'<', b'=', b'>', b'?') #ANSI-BBS leaves these extensions to other documents
         if any(byte < 0x30 for byte in params) or (not private and any(byte > 0x3b for byte in params)):
@@ -297,10 +315,12 @@ class Term(object):
             return
         if private and self.sixel and params == data and self.sixelcontrol(cmd, params):
             return
+        if private and params == data and self.decmode(cmd, params):
+            return
         if private or params != data or b':' in params: #legal but not implemented: extension, intermediate bytes or colon subvalues
             self.logunhandled(cmd, data)
             return
-        if cmd in b'ABCD@LMPSTXZ': #sequences taking a single count
+        if cmd in b'ABCD@LMPSTXZ' or (cmd == b'b' and self.repeat) or self.finalextensions.get(cmd) in self.extensions: #sequences taking a single count
             params = data.split(b';')
             if len(params) != 1:
                 self.logunhandled(cmd, data)
@@ -329,8 +349,17 @@ class Term(object):
                 self.shiftregion(0, 0, self.surfacex, self.surfacey, 0, p1*self.fonty)
             elif cmd == b'X': #Erase Character, the surface edge stops it at the end of the line
                 self.surface.fill(color=self.getbgcolor(), rect=(x, y, p1*self.fontx, self.fonty))
-            else: #Cursor Backward Tabulation, to the previous 8-column stop but not past column 1
+            elif cmd == b'Z': #Cursor Backward Tabulation, to the previous 8-column stop but not past column 1
                 self.cursorx = max(((self.cursorx-2)//8-p1+1)*8+1, 1)
+            elif cmd == b'G': #Cursor Character Absolute, an extension
+                self.cursorx = min(p1, self.cols)
+            elif cmd == b'd': #Line Position Absolute, an extension
+                self.cursory = min(p1, self.rows)
+            elif cmd == b'I': #Cursor Forward Tabulation, an extension: the stops HT uses
+                self.cursorx = min((self.cursorx-1)//8*8+1+8*p1, self.cols)
+            elif cmd == b'b' and glyph: #Repeat, from ANSI-BBS2; the cap suffices, as ncurses repeats within a line
+                for _ in range(p1):
+                    self.drawglyph(glyph)
             return
         if cmd == b'H' or cmd == b'f': #Cursor Position
             params = data.split(b';')
@@ -400,6 +429,7 @@ class Term(object):
                 if pX == 0: #Default attribute, white on black
                     self.blink = False
                     self.bright = False
+                    self.underline = False
                     self.fgcolor = self.fgcolordefault
                     self.bgcolor = self.bgcolordefault
                     continue
@@ -434,7 +464,16 @@ class Term(object):
                 if pX >= 40 and pX <= 47: #Set background color
                     self.bgcolor = pX%10
                     continue
-                self.logunhandled(cmd, param) #per value, since the rest of the list still applies
+                if pX == 39 and "defaultcolors" in self.extensions: #Default foreground color, an extension
+                    self.fgcolor = self.fgcolordefault
+                    continue
+                if pX == 49 and "defaultcolors" in self.extensions: #Default background color, an extension
+                    self.bgcolor = self.bgcolordefault
+                    continue
+                if pX in (4, 24) and "underline" in self.extensions: #Underline on or off, an extension
+                    self.underline = pX == 4
+                    continue
+                self.logunhandled(cmd, param, f"-x {self.sgrextensions[pX]}" if pX in self.sgrextensions else None) #per value, since the rest of the list still applies
             return
         if cmd == b'n': #Device Status Report
             params = data.split(b';')
@@ -464,13 +503,35 @@ class Term(object):
                 self.cursorx = self.cursorsavedx
                 self.cursory = self.cursorsavedy
             return
-        self.logunhandled(cmd, data)
+        name = self.finalextensions.get(cmd)
+        hint = f"-x {name}" if name else "due to --no-repeat" if cmd == b'b' else None
+        self.logunhandled(cmd, data, hint if not data or data.isdigit() else None) #hint only at a form the switch would take
         return
-    def logunhandled(self, cmd, data):
+    def logunhandled(self, cmd, data, hint=None):
         if (cmd, data) not in self.controlsequenceunhandled: #legal sequences are ignored; log each distinct one once
             self.controlsequenceunhandled.add((cmd, data))
-            print(f"CS unhandled: ESC[{data.decode(self.encoding)}{cmd.decode(self.encoding)}")
+            print(f"CS unhandled: ESC[{data.decode(self.encoding)}{cmd.decode(self.encoding)}" + (f" ({hint})" if hint else ""))
         return
+    def decmode(self, cmd, params):
+        #CSI ? n;... h/l: applies the modes whose extension is on, then logs any left once, naming the -x that would take them
+        if params[:1] != b'?' or cmd not in (b'h', b'l'):
+            return False
+        values = params[1:].split(b';')
+        if not all(value.isdigit() for value in values):
+            return False
+        left = []
+        for value in map(int, values):
+            name = self.modeextensions.get(value)
+            if name not in self.extensions:
+                left.append(name)
+            elif value == 7:
+                self.eolwrap = cmd == b'h'
+            else:
+                self.cursorvisible = cmd == b'h'
+        if left:
+            names = [name for name in self.knownextensions if name in left]
+            self.logunhandled(cmd, params, f"-x {','.join(names)}" if names else None)
+        return True
     def shiftregion(self, x, y, w, h, dx, dy):
         self.surface.set_clip((x, y, w, h))
         self.surface.scroll(dx, dy) #confined to the clip, and the vacated strip keeps its old pixels
@@ -595,12 +656,14 @@ class Term(object):
                 print(f"CS aborted by byte: {byte.to_bytes(1, byteorder='big')} data: {self.controlsequencedata}")
                 self.controlsequence = False
                 self.controlsequencedata = b''
+                self.lastglyph = None #part of a control function came last
                 #no continue: the aborting byte is processed normally below
             if self.escape:
                 self.escape = False
                 if byte == ord('['):
                     self.controlsequence = True
                     continue
+                self.lastglyph = None #a two-byte function, a control string or ESC ESC
                 if self.sixel and byte in (0x50, 0x5f): #DCS frames sixel; APC frames SyncTERM's pixel operations, which the sixel reply also advertises
                     self.controlstring = "params" if byte == 0x50 else "skip"
                     self.controlstringparams = bytearray()
@@ -612,6 +675,7 @@ class Term(object):
             if byte == 0x1b:
                 self.escape = True
                 continue
+            self.lastglyph = None #a C0 control ends what REP may repeat; a glyph sets it again below
             if byte == 10:
                 #print("NL!")
                 if self.cursory == self.rows:
@@ -645,21 +709,29 @@ class Term(object):
                     print("BELL!!!")
                 continue
             char = self.translate(byte.to_bytes(1, byteorder='big'))
-            textsurface, textrect = self.font.render(char, fgcolor=self.getfgcolor(), bgcolor=self.getbgcolor())
-            self.surface.blit(textsurface, (self.getcursorx(), self.getcursory()))
-            #print(char, textsurface, textrect, self.cursorx*self.fontx, self.cursory*self.fonty)
-            if self.eolwrap:
-                self.cursorx += 1
-                if self.cursorx > self.cols: #wrap
-                    self.cursorx = 1
-                    if self.cursory == self.rows:
-                        self.surface.scroll(0, -self.fonty)
-                        self.surface.fill(color=self.getbgcolor(), rect=(0, self.fonty*(self.rows-1), self.fontx*self.cols, self.fonty*self.rows))
-                    else:
-                        self.cursory += 1
-            else:
-                self.cursorx = min(self.cursorx+1, self.cols)
+            self.drawglyph(char)
+            self.lastglyph = char
         return b''
+    def drawglyph(self, char):
+        (x, y) = (self.getcursorx(), self.getcursory())
+        textsurface, textrect = self.font.render(char, fgcolor=self.getfgcolor(), bgcolor=self.getbgcolor())
+        self.surface.blit(textsurface, (x, y))
+        #print(char, textsurface, textrect, self.cursorx*self.fontx, self.cursory*self.fonty)
+        if self.underline:
+            h = max(1, self.fonty//16)
+            self.surface.fill(color=self.getfgcolor(), rect=(x, y+self.fonty-h, self.fontx, h))
+        if self.eolwrap:
+            self.cursorx += 1
+            if self.cursorx > self.cols: #wrap
+                self.cursorx = 1
+                if self.cursory == self.rows:
+                    self.surface.scroll(0, -self.fonty)
+                    self.surface.fill(color=self.getbgcolor(), rect=(0, self.fonty*(self.rows-1), self.fontx*self.cols, self.fonty*self.rows))
+                else:
+                    self.cursory += 1
+        else:
+            self.cursorx = min(self.cursorx+1, self.cols)
+        return
     def capturetoggle(self):
         if self.capture:
             self.capture.close()
@@ -1141,6 +1213,7 @@ class Term(object):
                 if self.capture:
                     self.capture.write(event.data)
                 if self.xfer:
+                    self.lastglyph = None #transfer bytes never reach processtext
                     if self.xfer.processrecv(event.data):
                         self.endtransfer()
                 else:
@@ -1180,7 +1253,8 @@ class Term(object):
                 self.screen.blit(self.surface, (0, 0))
             else:
                 self.screen.blit(pygame.transform.scale(self.surface, (self.surfacex*self.scale, self.surfacey*self.scale)), (0, 0))
-            self.screen.fill(color=self.getcursorcolor(), rect=(self.getcursorx()*self.scale, self.getcursory()*self.scale, self.fontx*self.scale, self.fonty*self.scale))
+            if self.cursorvisible: #DECTCEM, with the cursor extension
+                self.screen.fill(color=self.getcursorcolor(), rect=(self.getcursorx()*self.scale, self.getcursory()*self.scale, self.fontx*self.scale, self.fonty*self.scale))
             if self.overlay:
                 self.renderoverlay()
                 (ox, oy, w, h) = self.overlayrect()
