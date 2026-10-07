@@ -1,4 +1,4 @@
-import pygame.fastevent
+import pygame
 import socket
 import select
 class EndpointTCP(object):

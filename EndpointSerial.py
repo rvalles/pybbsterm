@@ -1,4 +1,4 @@
-import pygame.fastevent
+import pygame
 import serial
 class EndpointSerial(object):
     reliable = False #a line may drop or garble bytes: transfers keep their acknowledgements

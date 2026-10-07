@@ -1,6 +1,5 @@
 import pygame
 import pygame.freetype
-import pygame.fastevent
 import threading
 import struct
 import time
@@ -125,7 +124,6 @@ class Term(object):
     def __init__(self, **kwargs):
         pygame.init()
         pygame.freetype.init()
-        pygame.fastevent.init()
         pygame.display.set_caption("pybbsterm (alt-x to quit)")
         self.encoding = "cp437"
         self.bell = "stdout"
@@ -1202,7 +1200,7 @@ class Term(object):
         return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(seconds))
     def loop(self):
         while True:
-            event = pygame.fastevent.wait()
+            event = pygame.event.wait()
             if event.type==pygame.QUIT:
                 print("QUIT event received.")
                 if self.endpoint:
