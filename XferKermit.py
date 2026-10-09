@@ -658,7 +658,7 @@ class XferKermit(object):
             self.fileacked = min(self.fileacked+size, self.filesize)
             self.acked = self.donebytes+self.fileacked
         else:
-            self.table[seq] = dict(buf=buf, sent=time.monotonic(), retries=0, size=size, ptype=ptype)
+            self.table[seq] = dict(buf=buf, sent=time.monotonic(), retries=0, size=size, ptype=ptype, count=self.seq)
         self.endpoint.write(buf)
         self.seq += 1
         return seq
@@ -773,7 +773,7 @@ class XferKermit(object):
     def fill(self):
         #send what the window and the link take now, within a time budget; later ACKs and ticks send the rest
         end = time.monotonic()+0.1
-        while self.state == "sdata" and (self.streaming or len(self.table) < self.window) and time.monotonic() < end and self.endpoint.writable():
+        while self.state == "sdata" and (self.streaming or self.inwindow()) and time.monotonic() < end and self.endpoint.writable():
             if len(self.pending) < 2*self.budget() and not self.eof:
                 more = self.fh.read(16384)
                 self.sha.update(more)
@@ -787,6 +787,9 @@ class XferKermit(object):
             self.pending = self.pending[consumed:]
             self.put(b'D', chars, size=consumed)
         return
+    def inwindow(self):
+        #the window starts at the oldest unacknowledged packet: running further could leave a lost ACK beyond the receiver's re-ACK of its previous window
+        return not self.table or self.seq-next(iter(self.table.values()))["count"] < self.window
     def seof(self, data=b''):
         self.state = "seof"
         self.put(b'Z', data)
