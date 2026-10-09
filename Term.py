@@ -189,6 +189,7 @@ class Term(object):
         self.heldkey = None
         self.heldmod = 0
         self.heldtext = ""
+        self.mutedkey = None #a key pressed while an overlay was open: its text, repeats included, must not reach the board
         self.keyrepeatable = False
         self.keyrepeatdelay = 500
         self.keyrepeatinterval = 50
@@ -807,8 +808,21 @@ class Term(object):
             #rest of events go to keyb translator
             if data := self.keyboardtranslator.translate(key, mod, text):
                 self.keyrepeatable = True
-                self.endpoint.write(data)
+                self.sendtext(data)
                 return
+        return
+    def sendtext(self, text):
+        #typed characters go out in the session encoding; ones it lacks are refused
+        (data, refused) = (b'', '')
+        for char in text:
+            try:
+                data += char.encode(self.encoding)
+            except UnicodeEncodeError:
+                refused += char
+        if refused:
+            print(f"Cannot send {refused!r}: {self.encoding} has no such character")
+        if data:
+            self.endpoint.write(data)
         return
     def startautotype(self):
         if not self.bbsentry:
@@ -1224,6 +1238,8 @@ class Term(object):
                 self.endtransfer()
             if event.type==pygame.TEXTINPUT and self.overlay == "nameprompt":
                 self.overlaytext = (self.overlaytext+event.text)[:200]
+            elif event.type==pygame.TEXTINPUT and not self.overlay and self.endpoint and self.mutedkey is None: #typed characters, a held key's repeats included
+                self.sendtext(event.text)
             if event.type==self.closeevent:
                 self.endpoint = False
                 self.autotypequeue = b''
@@ -1237,11 +1253,14 @@ class Term(object):
                 self.heldkey = event.key
                 self.heldmod = event.mod
                 self.heldtext = event.unicode
+                self.mutedkey = event.key if self.overlay else None
                 self.processkeyboardinput(event.key, event.mod, event.unicode)
                 pygame.time.set_timer(self.keyrepeatevent, self.keyrepeatdelay if self.keyrepeatable else 0, loops=1)
             if event.type==self.keyrepeatevent and self.heldkey:
                 self.processkeyboardinput(self.heldkey, self.heldmod, self.heldtext)
                 pygame.time.set_timer(self.keyrepeatevent, self.keyrepeatinterval if self.keyrepeatable else 0, loops=1)
+            if event.type==pygame.KEYUP and event.key == self.mutedkey:
+                self.mutedkey = None
             if event.type==pygame.KEYUP and event.key == self.heldkey:
                 self.heldkey = None
                 pygame.time.set_timer(self.keyrepeatevent, 0)
