@@ -1,59 +1,17 @@
 import pygame
 class KeyboardTranslatorBasic(object):
     CSI = '\x1b[' #ESC[
+    modifiers = {pygame.K_LSHIFT, pygame.K_RSHIFT, pygame.K_LCTRL, pygame.K_RCTRL, pygame.K_LALT, pygame.K_RALT, pygame.K_LGUI, pygame.K_RGUI, pygame.K_MODE, pygame.K_NUMLOCK, pygame.K_CAPSLOCK, pygame.K_SCROLLOCK}
     def __init__(self, **kwargs):
         return
-    def translate(self, key, mod):
-        if mod & pygame.KMOD_SHIFT: #FIXME: Hardcoded UK layout mess
-            if key==ord('`'):
-                return b'\xaa' #FIXME: hardcoded cp437
-            if key==ord('1'):
-                key = ord('!')
-            if key==ord('2'):
-                key = ord('"')
-            if key==ord('3'):
-                return b'\x9c' #FIXME: hardcoded cp437
-            if key==ord('4'):
-                key = ord('$')
-            if key==ord('5'):
-                key = ord('%')
-            if key==ord('6'):
-                key = ord('^')
-            if key==ord('7'):
-                key = ord('&')
-            if key==ord('8'):
-                key = ord('*')
-            if key==ord('9'):
-                key = ord('(')
-            if key==ord('0'):
-                key = ord(')')
-            if key==ord('-'):
-                key = ord('_')
-            if key==ord('='):
-                key = ord('+')
-            if key==ord('['):
-                key = ord('{')
-            if key==ord(']'):
-                key = ord('}')
-            if key==ord(';'):
-                key = ord(':')
-            if key==ord("'"):
-                key = ord('@')
-            if key==ord('#'):
-                key = ord('~')
-            if key==ord(','):
-                key = ord('<')
-            if key==ord('.'):
-                key = ord('>')
-            if key==ord('/'):
-                key = ord('?')
-            if key==ord('\\'):
-                key = ord('|')
-            elif key >= ord('a') and key <= ord('z'):
-                key = ord(chr(key).upper())
-            if key >= 0x20 and key <= 0x7e:
-                return key.to_bytes(1, byteorder='big')
-        elif key >= 0x20 and key <= 0x7b:
+    def translate(self, key, mod, text=""):
+        if len(text) == 1: #the character the active layout made of the key, Ctrl's control codes included
+            try:
+                return text.encode("cp437") #FIXME: hardcoded cp437
+            except UnicodeEncodeError:
+                print(f"Cannot send {text!r}: CP437 has no such character")
+                return
+        if key >= 0x20 and key <= 0x7e: #no character from the layout, such as Ctrl+2: the key's own symbol
             return key.to_bytes(1, byteorder='big')
         elif key==pygame.K_RETURN or key==pygame.K_KP_ENTER:
             return b'\r'
@@ -137,6 +95,6 @@ class KeyboardTranslatorBasic(object):
             return b'8'
         elif key==pygame.K_KP9:
             return b'9'
-        else:
+        elif key not in self.modifiers:
             print(f"Not sure how to process keycode: {key}")
         return

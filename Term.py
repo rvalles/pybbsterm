@@ -188,6 +188,7 @@ class Term(object):
         self.autotypeevent = pygame.event.custom_type()
         self.heldkey = None
         self.heldmod = 0
+        self.heldtext = ""
         self.keyrepeatable = False
         self.keyrepeatdelay = 500
         self.keyrepeatinterval = 50
@@ -741,7 +742,7 @@ class Term(object):
             capturefilepath = capturefilename
             self.capture = open(capturefilepath, "wb")
         return
-    def processkeyboardinput(self, key, mod):
+    def processkeyboardinput(self, key, mod, text=""):
         self.keyrepeatable = False #set by the actions that are meant to repeat while the key is held
         if self.autotypequeue:
             self.autotypequeue = b''
@@ -804,7 +805,7 @@ class Term(object):
                     self.capturetoggle()
                     return
             #rest of events go to keyb translator
-            if data := self.keyboardtranslator.translate(key, mod):
+            if data := self.keyboardtranslator.translate(key, mod, text):
                 self.keyrepeatable = True
                 self.endpoint.write(data)
                 return
@@ -1235,10 +1236,11 @@ class Term(object):
                 #print(f"keyb input mod: {event.mod}, key: {event.key}")
                 self.heldkey = event.key
                 self.heldmod = event.mod
-                self.processkeyboardinput(event.key, event.mod)
+                self.heldtext = event.unicode
+                self.processkeyboardinput(event.key, event.mod, event.unicode)
                 pygame.time.set_timer(self.keyrepeatevent, self.keyrepeatdelay if self.keyrepeatable else 0, loops=1)
             if event.type==self.keyrepeatevent and self.heldkey:
-                self.processkeyboardinput(self.heldkey, self.heldmod)
+                self.processkeyboardinput(self.heldkey, self.heldmod, self.heldtext)
                 pygame.time.set_timer(self.keyrepeatevent, self.keyrepeatinterval if self.keyrepeatable else 0, loops=1)
             if event.type==pygame.KEYUP and event.key == self.heldkey:
                 self.heldkey = None
