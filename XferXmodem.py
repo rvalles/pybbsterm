@@ -42,6 +42,7 @@ class XferXmodem(object):
         self.leftover = b''
         self.done = False
         self.starttime = None #set once handshaking is over, to keep rate honest
+        self.endtime = None #set by finish, so a finished transfer's rate stays put
         if self.action == "send":
             self.setupsend(kwargs["paths"])
         else:
@@ -636,6 +637,7 @@ class XferXmodem(object):
             self.file = None
             self.logfile(status)
         self.done = True
+        self.endtime = time.monotonic()
         self.status = status
         self.leftover = leftover
         return

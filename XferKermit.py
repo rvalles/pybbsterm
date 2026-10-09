@@ -72,6 +72,7 @@ class XferKermit(object):
         self.leftover = b''
         self.done = False
         self.starttime = None #set once the Send-Init exchange is over, to keep rate honest
+        self.endtime = None #set by finish, so a finished transfer's rate stays put
         self.inbuf = bytearray()
         self.junk = b'' #the last bytes the framer threw away, for the mismatch heuristics
         self.protocol = "Kermit"
@@ -622,6 +623,7 @@ class XferKermit(object):
             self.file = None
             self.logfile(status)
         self.done = True
+        self.endtime = time.monotonic()
         self.status = status
         self.leftover = leftover
         return

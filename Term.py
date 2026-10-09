@@ -980,7 +980,7 @@ class Term(object):
     def rendertransfer(self, cols):
         xfer = self.overlayxfer
         if xfer.starttime:
-            elapsed = time.monotonic()-xfer.starttime
+            elapsed = (xfer.endtime or time.monotonic())-xfer.starttime
         else:
             elapsed = 0
         if elapsed > 0:
