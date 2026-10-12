@@ -743,13 +743,13 @@ class Term(object):
     def capturetoggle(self):
         if self.capture:
             self.capture.close()
+            print(f"Capture finished, file: {self.capture.name}.")
             self.capture = None
-            print(f"Capture finished.")
         else:
-            capturefilename = time.strftime("capture_%Y%m%dT%H%M%SZ.log", time.gmtime())
-            print(f"Capture started, file: {capturefilename}.")
-            capturefilepath = capturefilename
-            self.capture = open(capturefilepath, "wb")
+            directory = os.path.join(dirs.statedir(), "captures")
+            os.makedirs(directory, mode=0o700, exist_ok=True) #captures hold whatever the board sent, private mail included
+            self.capture = open(os.path.join(directory, f"capture_{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}_{self.transfersource()}.log"), "wb")
+            print(f"Capture started, file: {self.capture.name}.")
         return
     def processkeyboardinput(self, key, mod, text=""):
         self.keyrepeatable = False #set by the actions that are meant to repeat while the key is held
