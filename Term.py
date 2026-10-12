@@ -10,6 +10,8 @@ from XferKermit import XferKermit, sendinit
 from Sixel import Sixel, REGISTERS
 class Term(object):
     CSI = '\x1b[' #ESC[
+    caption = "pybbsterm (alt-x to quit)"
+    pastelimit = 65536 #a larger paste is refused
     knownextensions = { #opt-in sequences beyond ANSI-BBS, by the names -x takes
         "defaultcolors": "SGR 39/49: default foreground and background",
         "underline": "SGR 4/24: underline on and off",
@@ -124,7 +126,7 @@ class Term(object):
     def __init__(self, **kwargs):
         pygame.init()
         pygame.freetype.init()
-        pygame.display.set_caption("pybbsterm (alt-x to quit)")
+        pygame.display.set_caption(self.caption)
         self.encoding = "cp437"
         self.bell = "stdout"
         #self.bell = False
@@ -186,6 +188,12 @@ class Term(object):
         self.autotyped = False
         self.autotypequeue = b''
         self.autotypeevent = pygame.event.custom_type()
+        self.pasteevent = pygame.event.custom_type()
+        self.pasteplan = None
+        self.pastequeue = []
+        self.pastetotal = 0
+        self.pastesent = 0.0
+        self.lastoutput = 0.0
         self.heldkey = None
         self.heldmod = 0
         self.heldtext = ""
@@ -749,6 +757,8 @@ class Term(object):
             self.autotypequeue = b''
             pygame.time.set_timer(self.autotypeevent, 0)
             print("\nAutotype cancelled.")
+        if self.pastequeue:
+            self.stoppaste("Paste stopped.")
         if mod & pygame.KMOD_ALT:
             if key==ord('x'):
                 pygame.event.post(pygame.event.Event(pygame.QUIT))
@@ -782,6 +792,9 @@ class Term(object):
                 if key==ord('r'):
                     self.openreceivepicker()
                     return
+                if key==ord('v'):
+                    self.openpaste()
+                    return
             if mod & pygame.KMOD_SHIFT:
                 if key==pygame.K_ESCAPE:
                     self.endpoint.close()
@@ -805,6 +818,9 @@ class Term(object):
                 elif key==pygame.K_F12:
                     self.capturetoggle()
                     return
+                elif key==pygame.K_INSERT and not self.xfer:
+                    self.openpaste()
+                    return
             #rest of events go to keyb translator
             if data := self.keyboardtranslator.translate(key, mod, text):
                 self.keyrepeatable = True
@@ -823,6 +839,106 @@ class Term(object):
             print(f"Cannot send {refused!r}: {self.encoding} has no such character")
         if data:
             self.endpoint.write(data)
+        return
+    def openpaste(self):
+        #Alt+V or Shift+Insert: the clipboard's text, cleaned up, waits in an overlay for confirmation
+        self.pasteplan = self.preparepaste(pygame.scrap.get_text())
+        (ox, oy, w, h) = self.overlayrect()
+        self.overlaysurface = pygame.Surface((w, h))
+        self.overlay = "paste"
+        return
+    def preparepaste(self, text):
+        #CR between lines and none at the end; control characters and what the session encoding lacks are dropped; tabs become spaces, as Synchronet takes TAB for Enter at most prompts
+        plan = dict(empty=not text, stripped=0, dropped=0, tabs=0, trimmed=False, preview=[], chunks=[], lines=0, size=0)
+        text = text.replace("\r\n", "\n").replace("\r", "\n")
+        plan["trimmed"] = text.endswith("\n")
+        lines = text.rstrip("\n").split("\n")
+        for (i, line) in enumerate(lines):
+            kept = ""
+            for char in line:
+                if char == "\t":
+                    plan["tabs"] += 1
+                    kept += char
+                elif ord(char) < 0x20 or ord(char) == 0x7f:
+                    plan["stripped"] += 1
+                else:
+                    try:
+                        char.encode(self.encoding)
+                        kept += char
+                    except UnicodeEncodeError:
+                        plan["dropped"] += 1
+            kept = kept.expandtabs(8) #after the stripping, so columns count only what is sent
+            plan["preview"].append(kept)
+            data = kept.encode(self.encoding)+(b'\r' if i < len(lines)-1 else b'')
+            plan["chunks"] += [data[j:j+256] for j in range(0, len(data), 256)] #long lines go in pieces, each waiting for quiet
+        plan["lines"] = len(lines) if plan["chunks"] else 0
+        plan["size"] = sum(len(chunk) for chunk in plan["chunks"])
+        return plan
+    def pastesendable(self):
+        return bool(self.pasteplan["chunks"]) and self.pasteplan["size"] <= self.pastelimit
+    def renderpaste(self, h, cols):
+        plan = self.pasteplan
+        count = lambda n, word: f"{n} {word}"+("" if n == 1 else "s")
+        if not plan["chunks"]:
+            (title, notes, hint) = ("Nothing to paste", ["The clipboard holds no text." if plan["empty"] else "Nothing is left once cleaned up."], " Any key: close ")
+        elif plan["size"] > self.pastelimit:
+            (title, notes, hint) = ("Too large to paste", [f"{self.formatsize(plan['size'])}, over the {self.formatsize(self.pastelimit)} limit."], " Any key: close ")
+        else:
+            notes = [f"{count(plan['lines'], 'line')}, {self.formatsize(plan['size'])}, at least {self.formatduration(0.15*(len(plan['chunks'])-1))}"]
+            if plan["stripped"]:
+                notes.append(f"{count(plan['stripped'], 'control character')} stripped")
+            if plan["dropped"]:
+                notes.append(f"{count(plan['dropped'], 'character')} {self.encoding} lacks dropped")
+            if plan["tabs"]:
+                notes.append(f"{count(plan['tabs'], 'tab')} expanded to spaces")
+            if plan["trimmed"]:
+                notes.append("Trailing line break removed")
+            if plan["lines"] > 50 or plan["size"] > 2048:
+                notes.append("Long: the board has to keep up")
+            (title, hint) = ("Paste the clipboard?", " Enter: send  Esc: cancel ")
+        self.overlaydrawtext(2*self.fontx, self.fonty, title, self.overlayfgcolor, self.overlaybgcolor)
+        for (i, note) in enumerate(notes):
+            self.overlaydrawtext(2*self.fontx, (3+i)*self.fonty, note[:cols], self.overlayfgcolor, self.overlaybgcolor)
+        if self.pastesendable():
+            first = 4+len(notes)
+            for (i, line) in enumerate(plan["preview"][:h//self.fonty-1-first]):
+                y = (first+i)*self.fonty
+                self.overlaysurface.fill(color=self.overlaybarcolor, rect=(2*self.fontx, y, cols*self.fontx, self.fonty))
+                if line:
+                    self.overlaydrawtext(2*self.fontx, y, line[:cols], self.overlayfgcolor, self.overlaybarcolor)
+        self.overlaydrawtext(2*self.fontx, h-self.fonty, hint, self.overlaybgcolor, self.overlayfgcolor)
+        return
+    def startpaste(self):
+        self.pastequeue = list(self.pasteplan["chunks"])
+        self.pastetotal = len(self.pastequeue)
+        self.closeoverlay()
+        self.sendpastechunk()
+        if self.pastequeue:
+            pygame.time.set_timer(self.pasteevent, 50)
+        return
+    def sendpastechunk(self):
+        self.endpoint.write(self.pastequeue.pop(0))
+        self.pastesent = time.monotonic()
+        if self.pastequeue:
+            pygame.display.set_caption(f"{self.caption} - pasting {self.pastetotal-len(self.pastequeue)} of {self.pastetotal}, any key stops")
+        else:
+            self.stoppaste(None)
+        return
+    def pastetick(self):
+        #the next piece goes once the board has been quiet for 150 ms, or after 2 s of steady output
+        if self.xfer:
+            self.stoppaste("Paste stopped: a transfer started.")
+            return
+        now = time.monotonic()
+        if now-max(self.lastoutput, self.pastesent) >= 0.15 or now-self.pastesent >= 2:
+            self.sendpastechunk()
+        return
+    def stoppaste(self, note):
+        self.pastequeue = []
+        pygame.time.set_timer(self.pasteevent, 0)
+        pygame.display.set_caption(self.caption)
+        if note:
+            print(f"\n{note}")
         return
     def startautotype(self):
         if not self.bbsentry:
@@ -859,6 +975,14 @@ class Term(object):
         pygame.time.set_timer(self.autotypeevent, max(delay, 1), loops=1) #0 would disable the timer
         return
     def processoverlayinput(self, key, mod):
+        if self.overlay == "paste":
+            if not self.pastesendable():
+                self.closeoverlay()
+            elif key==pygame.K_RETURN or key==pygame.K_KP_ENTER:
+                self.startpaste()
+            elif key==pygame.K_ESCAPE:
+                self.closeoverlay()
+            return
         if self.overlay == "transfer":
             if not self.xfer: #finished or cancelled, waiting to be dismissed
                 self.closeoverlay()
@@ -955,6 +1079,9 @@ class Term(object):
         self.overlaysurface.fill(color=self.overlaybgcolor, rect=(self.fontx, self.fonty, w-2*self.fontx, h-2*self.fonty))
         if self.overlay == "transfer":
             self.rendertransfer(cols)
+            return
+        if self.overlay == "paste":
+            self.renderpaste(h, cols)
             return
         if self.overlay == "nameprompt":
             self.renderprompt(h, cols)
@@ -1223,6 +1350,7 @@ class Term(object):
                 break
             if event.type==self.readevent:
                 #print(f"data: {event.data}")
+                self.lastoutput = time.monotonic()
                 if self.capture:
                     self.capture.write(event.data)
                 if self.xfer:
@@ -1234,6 +1362,8 @@ class Term(object):
                 self.readslot.release()
             if event.type==self.autotypeevent:
                 self.sendautotypebyte()
+            if event.type==self.pasteevent and self.pastequeue:
+                self.pastetick()
             if event.type==self.timerevent and self.xfer and self.xfer.tick(): #receive timeouts
                 self.endtransfer()
             if event.type==pygame.TEXTINPUT and self.overlay == "nameprompt":
@@ -1243,6 +1373,8 @@ class Term(object):
             if event.type==self.closeevent:
                 self.endpoint = False
                 self.autotypequeue = b''
+                if self.pastequeue:
+                    self.stoppaste("Paste stopped: the connection closed.")
                 if self.xfer:
                     self.xfer.cancel()
                     self.xfer = None
