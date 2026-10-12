@@ -152,7 +152,7 @@ class XferXmodem(object):
         else:
             data = b'' #an empty pathname ends the batch
         self.blkno = 0
-        self.setblock(data, 128 if len(data) < 128 else 1024)
+        self.setblock(data, 128 if len(data) < 128 else 1024, b'\x00') #the rest of a header must be NUL, for upward compatibility
         self.sendblock()
     def headerwait(self):
         #YMODEM-G answers a file's header with G alone; the empty header ending the batch still gets an ACK
@@ -646,10 +646,10 @@ class XferXmodem(object):
         if not buf: #true EOF, not a short final block
             return False
         self.sha.update(buf)
-        self.setblock(buf, 128 if len(buf) <= 128 else 1024) #a short tail fits a 128-byte block
+        self.setblock(buf, 128 if len(buf) <= 128 else 1024, b'\x1a') #a short tail fits a 128-byte block, padded with CP/M's EOF as in Forsberg's reference
         return True
-    def setblock(self, buf, blksize):
-        buf = buf.ljust(blksize, b'\x00')
+    def setblock(self, buf, blksize, pad):
+        buf = buf.ljust(blksize, pad)
         self.cksum = self.checksum(buf)
         self.buf = buf
     def sendblock(self):
