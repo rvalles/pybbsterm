@@ -1,0 +1,22 @@
+import os
+import time
+from . import dirs
+def escape(value):
+    #one unambiguous token per value: anything but printable ASCII, and the separators, becomes \xNN
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, str):
+        value = value.encode("utf-8")
+    return "".join(chr(b) if 0x20 < b < 0x7f and b not in b'\\=' else f"\\x{b:02x}" for b in value)
+def isotime(seconds):
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(seconds))
+def line(fields):
+    return " ".join(f"{key}={escape(value)}" for (key, value) in fields.items() if value is not None)
+def append(text):
+    os.makedirs(dirs.statedir(), exist_ok=True)
+    with open(os.path.join(dirs.statedir(), "transfers.log"), "a") as fh:
+        fh.write(text+"\n")
+    return
+def filefields(record, peer, bbs):
+    files = record["files"] or "?"
+    return dict(start=isotime(record["start"]), end=isotime(record["end"]), dir=record["direction"], peer=peer, bbs=bbs, protocol=record["protocol"], file=f"{record['file']}/{files}", status=record["status"], remote=record["remote"], local=os.path.abspath(record["local"]), bytes=record["bytes"], announced=record["announced"], sha256=record["sha256"], errors=record["errors"])

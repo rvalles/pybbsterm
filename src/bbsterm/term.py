@@ -4,7 +4,7 @@ import threading
 import struct
 import time
 import os
-from . import dirs
+from . import dirs, xferlog
 from .xferxmodem import XferXmodem, safename, freename
 from .xferkermit import XferKermit, sendinit
 from .sixel import Sixel, REGISTERS
@@ -1301,7 +1301,7 @@ class Term(object):
         except OSError as e:
             print(f"\nCould not rename {xfer.path}: {e}")
             return
-        self.writetransferlog(dict(time=self.isotime(time.time()), dir="rename", local=os.path.abspath(xfer.path), to=os.path.abspath(target)))
+        self.writetransferlog(dict(time=xferlog.isotime(time.time()), dir="rename", local=os.path.abspath(xfer.path), to=os.path.abspath(target)))
         xfer.path = target
         return
     def endtransfer(self):
@@ -1325,28 +1325,16 @@ class Term(object):
             label = rest.rsplit(":", 1)[0] if kind == "tcp" else os.path.basename(rest.split("@")[0])
         return "".join(c if c.isalnum() or c in "._-" else "_" for c in label)[:40] or "bbs"
     def logtransfer(self, record):
-        files = record["files"] or "?"
-        self.writetransferlog(dict(start=self.isotime(record["start"]), end=self.isotime(record["end"]), dir=record["direction"], peer=self.transferpeer, bbs=self.bbsentry["name"] if self.bbsentry else None, protocol=record["protocol"], file=f"{record['file']}/{files}", status=record["status"], remote=record["remote"], local=os.path.abspath(record["local"]), bytes=record["bytes"], announced=record["announced"], sha256=record["sha256"], errors=record["errors"]))
+        self.writetransferlog(xferlog.filefields(record, self.transferpeer, self.bbsentry["name"] if self.bbsentry else None))
         return
     def writetransferlog(self, fields):
-        line = " ".join(f"{key}={self.logescape(value)}" for (key, value) in fields.items() if value is not None)
+        line = xferlog.line(fields)
         print(f"\nTransfer log: {line}")
         try:
-            os.makedirs(dirs.statedir(), exist_ok=True)
-            with open(os.path.join(dirs.statedir(), "transfers.log"), "a") as fh:
-                fh.write(line+"\n")
+            xferlog.append(line)
         except OSError as e: #a log that cannot be written must not end the session
             print(f"Could not write the transfer log: {e}")
         return
-    def logescape(self, value):
-        #one unambiguous token per value: anything but printable ASCII, and the separators, becomes \xNN
-        if isinstance(value, int):
-            return str(value)
-        if isinstance(value, str):
-            value = value.encode("utf-8")
-        return "".join(chr(b) if 0x20 < b < 0x7f and b not in b'\\=' else f"\\x{b:02x}" for b in value)
-    def isotime(self, seconds):
-        return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(seconds))
     def loop(self):
         while True:
             event = pygame.event.wait()
