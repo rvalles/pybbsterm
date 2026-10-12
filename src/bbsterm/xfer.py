@@ -1,0 +1,356 @@
+import os
+import sys
+import stat
+import time
+import queue
+import shutil
+import signal
+import socket
+import select
+import argparse
+import tempfile
+import threading
+import contextlib
+from . import bbsdb, xferlog
+from .cli import parsetcp, parseserial
+from .xferxmodem import XferXmodem, safename
+from .xferkermit import XferKermit
+sendprotocols = {"ymodem-fallback": "ymodem-fallback", "ymodem": "ymodem", "ymodem-g": "ymodem-g", "xmodem-auto": None, "xmodem-1k": "xmodem-1k", "xmodem-crc": "xmodem-crc", "xmodem": "xmodem", "kermit": "kermit", "kermit-stream": "kermit-stream", "kermit-resend": "kermit-resend"}
+receiveprotocols = {"auto": None, "ymodem": "ymodem", "ymodem-g": "ymodem-g", "xmodem-1k": "xmodem-1k", "xmodem-crc": "xmodem-crc", "xmodem": "xmodem", "kermit": "kermit", "kermit-get": "kermit-get", "kermit-reget": "kermit-reget"}
+def writeall(fd, data):
+    view = memoryview(data)
+    while view:
+        view = view[os.write(fd, view):]
+    return
+def piped(fd):
+    return stat.S_ISFIFO(os.fstat(fd).st_mode)
+def sameline(a, b):
+    if os.name == "nt": #fstat gives pipes no inode there
+        return os.isatty(a) and os.isatty(b)
+    return os.path.samestat(os.fstat(a), os.fstat(b))
+def formatsize(count):
+    for (unit, scale) in (("MiB", 1<<20), ("KiB", 1<<10)):
+        if count >= scale:
+            return f"{count/scale:.1f} {unit}"
+    return f"{int(count)} B"
+def formatduration(seconds):
+    return f"{int(seconds)//60}:{int(seconds)%60:02d}"
+class StdioLine(object):
+    def start(self, inbox):
+        self.inbox = inbox
+        threading.Thread(target=self.reader, daemon=True).start() #daemon: nothing can unblock a read on fd 0
+        return
+    def reader(self):
+        try:
+            while data := os.read(0, 16384):
+                self.inbox.put(data)
+        except OSError: #EIO once a pty's other side is gone
+            pass
+        self.inbox.put(None)
+        return
+    def write(self, data):
+        try:
+            writeall(1, data)
+        except OSError:
+            self.inbox.put(None)
+        return
+    def writable(self):
+        return os.name == "nt" or bool(select.select([], [1], [], 0)[1]) #Windows selects only sockets
+    def describe(self):
+        return "stdio"
+    def close(self):
+        return
+class TcpLine(object):
+    def __init__(self, host, port):
+        (self.host, self.port) = (host, port)
+        self.sock = socket.create_connection((host, port), timeout=5)
+        self.sock.settimeout(None)
+        self.eof = threading.Event()
+    def start(self, inbox):
+        self.inbox = inbox
+        threading.Thread(target=self.reader, daemon=True).start()
+        return
+    def reader(self):
+        try:
+            while data := self.sock.recv(16384):
+                self.inbox.put(data)
+        except OSError:
+            pass
+        self.eof.set()
+        self.inbox.put(None)
+        return
+    def write(self, data):
+        try:
+            self.sock.sendall(data)
+        except OSError:
+            self.inbox.put(None)
+        return
+    def writable(self):
+        return bool(select.select([], [self.sock], [], 0)[1])
+    def describe(self):
+        return f"tcp:{self.host}:{self.port}"
+    def close(self):
+        #half-close and give the peer a moment: closing with its bytes unread resets the connection, which can take our last packet with it
+        try:
+            self.sock.shutdown(socket.SHUT_WR)
+        except OSError:
+            pass
+        self.eof.wait(1)
+        self.sock.close()
+        return
+class SerialLine(object):
+    def __init__(self, device, rate):
+        import serial #only here, so the other lines work without pyserial
+        (self.device, self.rate) = (device, rate)
+        self.serial = serial.Serial(device, rate, exclusive=True)
+    def start(self, inbox):
+        self.inbox = inbox
+        threading.Thread(target=self.reader, daemon=True).start()
+        return
+    def reader(self):
+        try:
+            while data := self.serial.read(self.serial.in_waiting or 1): #empty only after cancel_read
+                self.inbox.put(data)
+        except OSError:
+            pass
+        self.inbox.put(None)
+        return
+    def write(self, data):
+        try:
+            self.serial.write(data)
+        except OSError:
+            self.inbox.put(None)
+        return
+    def writable(self):
+        return self.serial.out_waiting < 4096 #room left in the output buffer
+    def describe(self):
+        return f"serial:{self.device}@{self.rate}"
+    def close(self):
+        self.serial.flush()
+        self.serial.cancel_read()
+        self.serial.close()
+        return
+class Report(object):
+    #progress and messages on stderr, since stdout may carry the line or the data
+    def __init__(self, quiet, mute):
+        (self.quiet, self.mute) = (quiet, mute)
+        self.tty = os.isatty(2)
+        self.shown = 0
+    def say(self, text, error=False):
+        if self.mute or (self.quiet and not error):
+            return
+        self.clear()
+        print(text, file=sys.stderr, flush=True)
+        return
+    def clear(self):
+        if self.shown:
+            sys.stderr.write("\r"+" "*self.shown+"\r")
+            self.shown = 0
+        return
+    def progress(self, x):
+        if self.mute or self.quiet or not self.tty:
+            return
+        elapsed = (x.endtime or time.monotonic())-x.starttime if x.starttime else 0
+        rate = x.acked/elapsed if elapsed > 0 else 0
+        name = os.path.basename(x.path) or "waiting"
+        if x.filecount and x.filecount > 1:
+            name += f" ({min(x.fileindex+1, x.filecount)} of {x.filecount})"
+        amount = formatsize(x.acked) if x.size is None else f"{formatsize(x.acked)} of {formatsize(x.size)} ({x.acked*100//x.size if x.size else 100}%)"
+        eta = formatduration((x.size-x.acked)/rate) if rate > 0 and x.size and x.acked < x.size else "--:--"
+        text = f"{name}  {amount}  {formatsize(rate)}/s  ETA {eta}  {x.protocol}: {x.status}"+(f"  errors {x.errors}" if x.errors else "")
+        text = text[:os.get_terminal_size(2).columns-1] #a wrapped line could not be rewritten in place
+        sys.stderr.write("\r"+text+" "*(self.shown-len(text)))
+        sys.stderr.flush()
+        self.shown = len(text)
+        return
+def drive(x, inbox, stop, report):
+    #what Term's loop does for a transfer: received bytes in, a tick every 250 ms whether bytes come or not
+    due = time.monotonic()
+    while not x.done:
+        try:
+            data = inbox.get(timeout=max(0, due-time.monotonic()))
+        except queue.Empty:
+            data = b''
+        if stop:
+            x.cancel(stop[0])
+            break
+        if data is None:
+            x.cancel("Connection closed")
+        elif data:
+            x.processrecv(data)
+        if time.monotonic() >= due and not x.done:
+            x.tick()
+            report.progress(x)
+            due = time.monotonic()+0.25
+    return
+def main():
+    parser = argparse.ArgumentParser(prog="pybbsterm-xfer", description="Send or receive files with pybbsterm's XMODEM, YMODEM and Kermit, without the terminal.")
+    actions = parser.add_subparsers(dest="action", required=True)
+    commands = {}
+    for (action, protocols, default) in (("send", sendprotocols, "ymodem-fallback"), ("receive", receiveprotocols, "auto")):
+        command = commands[action] = actions.add_parser(action, help=f"{action} files")
+        line = command.add_mutually_exclusive_group(required=True)
+        line.add_argument('-b', '--bbs', metavar='hash|name', help="connect using a stored directory entry")
+        line.add_argument('-s', '--serial', metavar='dev[,rate]', help="use a serial port")
+        line.add_argument('-t', '--tcp', metavar='host[:port]', help="make a TCP connection")
+        line.add_argument('--stdio', action='store_true', help="talk the protocol on stdin and stdout, as a BBS or another terminal runs an external protocol")
+        command.add_argument('-p', '--protocol', choices=protocols, default=default, help=f"default: {default}")
+        command.add_argument('-q', '--quiet', action='store_true', help="no progress or messages, errors only")
+        command.add_argument('-v', '--verbose', action='store_true', help="also show the protocols' own diagnostics")
+    commands["send"].add_argument('--name', help="the name to send stdin's data under, stdin by default")
+    commands["send"].add_argument('files', nargs='*', metavar='FILE', help="a file to send, - for stdin; stdin is also sent when it is a pipe and no file is named")
+    commands["receive"].add_argument('--name', help="the name for an XMODEM file, which carries none")
+    commands["receive"].add_argument('--remote', metavar='NAME', help="the file to ask a Kermit server for, with -p kermit-get or kermit-reget")
+    commands["receive"].add_argument('dest', nargs='?', metavar='DEST', help="the directory to receive into, the current one by default; - for stdout, which is also used when stdout is a pipe")
+    args = parser.parse_args()
+    command = commands[args.action]
+    tostdout = False
+    if args.action == "send":
+        files = args.files or (["-"] if not args.stdio and piped(0) else [])
+        if not files:
+            command.error("nothing to send: name a file, or pipe data into stdin")
+        if "-" in files and args.stdio:
+            command.error("with --stdio, stdin is the line and cannot also be sent")
+        if files.count("-") > 1:
+            command.error("stdin can be sent only once")
+        if args.name is not None and "-" not in files:
+            command.error("--name names stdin's data, which is not being sent")
+        if args.protocol.startswith("xmodem") and len(files) > 1:
+            command.error(f"{args.protocol} carries a single file")
+        missing = [f for f in files if f != "-" and not os.path.isfile(f)]
+        if missing:
+            command.error(f"not a file: {', '.join(missing)}")
+    else:
+        if (args.remote is None) == (args.protocol in ("kermit-get", "kermit-reget")):
+            command.error("--remote goes with -p kermit-get or kermit-reget, which need it")
+        if args.name is not None and args.protocol not in ("auto", "xmodem-1k", "xmodem-crc", "xmodem"):
+            command.error(f"--name is for XMODEM, which carries no name; {args.protocol} sends its own")
+        if args.dest == "-" and args.stdio:
+            command.error("with --stdio, stdout is the line and cannot also carry the data")
+        tostdout = args.dest == "-" or (args.dest is None and not args.stdio and piped(1))
+        if tostdout and args.protocol == "kermit-reget":
+            command.error("kermit-reget resumes a partial file, which stdout cannot hold")
+        if not tostdout and args.dest is not None and not os.path.isdir(args.dest):
+            command.error(f"not a directory: {args.dest}")
+    with contextlib.redirect_stdout(sys.stderr): #these print their own errors, and stdout may be the line
+        (bbsname, host, port, device, rate) = (None, None, None, None, None)
+        if args.bbs:
+            entry = bbsdb.find(bbsdb.load(), args.bbs)
+            if not entry:
+                command.error(f"no directory entry matching {args.bbs!r}; pybbsterm --list shows them")
+            if entry["type"] == "tcp":
+                (host, port) = (entry["address"], entry.get("port", 23))
+            elif entry["type"] == "serial":
+                (device, rate) = (entry["address"], entry.get("port", 115200))
+            else:
+                command.error(f"entry {entry['name']!r} uses transport {entry['type']!r}, which pybbsterm cannot speak")
+            bbsname = entry["name"]
+        if args.tcp:
+            (host, port) = parsetcp(args.tcp)
+        if args.serial:
+            (device, rate) = parseserial(args.serial)
+    spooldir = None
+    if args.action == "send" and "-" in files: #spooled, so the protocols get a size, and the name rides on the file's
+        spooldir = tempfile.mkdtemp(prefix="pybbsterm-xfer.")
+        spooled = os.path.join(spooldir, safename(args.name or "stdin"))
+        with open(spooled, "wb") as fh:
+            while chunk := os.read(0, 65536):
+                fh.write(chunk)
+        files = [spooled if f == "-" else f for f in files]
+    try:
+        if args.stdio:
+            line = StdioLine()
+        elif host:
+            line = TcpLine(host, port)
+        else:
+            line = SerialLine(device, rate)
+    except OSError as e:
+        print(f"pybbsterm-xfer: cannot open {host or device}: {e}", file=sys.stderr)
+        if spooldir:
+            shutil.rmtree(spooldir)
+        return 1
+    report = Report(args.quiet, args.stdio and sameline(2, 1))
+    sink = sys.stderr if args.verbose and not report.mute else open(os.devnull, "w")
+    stop = []
+    signal.signal(signal.SIGINT, lambda signum, frame: stop.append("Cancelled by user"))
+    signal.signal(signal.SIGTERM, lambda signum, frame: stop.append("Terminated"))
+    if os.name != "nt":
+        for fd in ([0, 1] if args.stdio else [1] if tostdout else []):
+            os.set_blocking(fd, True) #an inherited O_NONBLOCK would make os.read and os.write fail instead of waiting
+    saved = None
+    if args.stdio and os.name != "nt" and os.isatty(0):
+        import termios, tty
+        saved = termios.tcgetattr(0)
+        tty.setraw(0, termios.TCSANOW) #not the default TCSAFLUSH, which would discard what the peer has already sent
+    stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+    label = bbsname or host or (os.path.basename(device) if device else "stdio")
+    source = "".join(c if c.isalnum() or c in "._-" else "_" for c in label)[:40] or "bbs"
+    directory = None
+    if args.action == "receive":
+        directory = tempfile.mkdtemp(prefix="pybbsterm-xfer.") if tostdout else (args.dest or os.getcwd())
+    records = []
+    outbox = queue.Queue()
+    def logger(record):
+        records.append(record)
+        fields = xferlog.filefields(record, line.describe(), bbsname)
+        if tostdout or (spooldir and record["local"].startswith(spooldir)):
+            fields["local"] = "-"
+        try:
+            xferlog.append(xferlog.line(fields))
+        except OSError as e:
+            report.say(f"Could not write the transfer log: {e}", True)
+        report.say(f"{record['status']}: {os.path.basename(record['local'])}, {record['bytes']} bytes")
+        if tostdout and record["status"] == "Complete":
+            outbox.put(record["local"])
+        return
+    def writer():
+        #copies each complete file to stdout in turn, apart from the protocol loop, so a slow reader of stdout cannot stall the sender
+        while (path := outbox.get()) is not None:
+            try:
+                with open(path, "rb") as fh:
+                    while chunk := fh.read(65536):
+                        writeall(1, chunk)
+            except OSError: #the reader of stdout is gone, as with | head
+                stop.append("Output closed")
+                return
+            os.remove(path)
+        return
+    if tostdout:
+        copier = threading.Thread(target=writer)
+        copier.start()
+    inbox = queue.Queue()
+    line.start(inbox)
+    try:
+        with contextlib.redirect_stdout(sink): #the protocols print diagnostics, which must not reach a stdout carrying the line or the data
+            if args.action == "send":
+                cls = XferKermit if args.protocol.startswith("kermit") else XferXmodem
+                x = cls(action="send", paths=files, endpoint=line, forceprotocol=sendprotocols[args.protocol], logger=logger)
+            elif args.protocol.startswith("kermit"):
+                x = XferKermit(action="receive", endpoint=line, forceprotocol=receiveprotocols[args.protocol], directory=directory, stamp=stamp, source=source, name=args.remote, flat=True, logger=logger)
+            else:
+                x = XferXmodem(action="receive", endpoint=line, forceprotocol=receiveprotocols[args.protocol], directory=directory, stamp=stamp, source=source, name=args.name, flat=True, logger=logger)
+            drive(x, inbox, stop, report)
+            if x.action == "receive" and x.handoff == "kermit" and not stop: #auto found a Kermit sender: carry on from its Send-Init, as Term does
+                leftover = x.leftover
+                x = XferKermit(action="receive", endpoint=line, directory=directory, stamp=stamp, source=source, flat=True, logger=logger)
+                x.processrecv(leftover)
+                drive(x, inbox, stop, report)
+    finally:
+        report.clear()
+        line.close()
+        if saved:
+            termios.tcsetattr(0, termios.TCSANOW, saved)
+        if tostdout:
+            outbox.put(None)
+            copier.join()
+            shutil.rmtree(directory)
+        if spooldir:
+            shutil.rmtree(spooldir)
+    ok = bool(records) and all(record["status"] == "Complete" for record in records) and not stop
+    if not ok:
+        report.say(f"pybbsterm-xfer: {stop[0] if stop else x.status}", True)
+    if stop and stop[0] in ("Cancelled by user", "Terminated"):
+        return 130 if stop[0] == "Cancelled by user" else 143
+    return 0 if ok else 1
+if __name__ == "__main__":
+    sys.exit(main())

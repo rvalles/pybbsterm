@@ -18,6 +18,7 @@ Homepage = "https://github.com/rvalles/pybbsterm"
 
 [project.scripts]
 pybbsterm = "bbsterm.cli:main"
+pybbsterm-xfer = "bbsterm.xfer:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
