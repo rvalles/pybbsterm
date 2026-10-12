@@ -2,8 +2,8 @@ import os
 import time
 import glob
 import hashlib
-from Crc import Crc
-from XferXmodem import safename, freename
+from .crc import Crc
+from .xferxmodem import safename, freename
 SOH = 1
 PRINTABLE = range(0x20, 0x7f)
 PREFIXABLE = (*range(33, 63), *range(96, 127)) #the characters a prefix may be

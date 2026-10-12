@@ -2,7 +2,7 @@ import struct
 import os
 import time
 import hashlib
-from Crc import Crc
+from .crc import Crc
 def safename(raw):
     #remote names can carry directories, drive letters or control characters: keep one plain component
     if isinstance(raw, bytes):
@@ -78,7 +78,7 @@ class XferXmodem(object):
         if self.recvhandler == self.handshake:
             self.recent = (self.recent+recv)[-64:]
             if b'\x01# N3' in self.recent: #a Kermit receiver's NAK(0), asking for a Send-Init
-                from XferKermit import errorpacket
+                from .xferkermit import errorpacket
                 self.finish(f"Receiver is waiting for Kermit, but {self.protocol} was chosen")
                 self.endpoint.write(errorpacket(self.status))
                 return True
@@ -404,7 +404,7 @@ class XferXmodem(object):
             if b"**\x18B0" in self.recent: #a ZMODEM sender's autostart header
                 self.cancel("Sender is using ZMODEM, which pybbsterm does not support")
                 return True
-            from XferKermit import sendinit, errorpacket #here, as XferKermit imports this module's helpers
+            from .xferkermit import sendinit, errorpacket #here, as xferkermit imports this module's helpers
             if (at := sendinit(self.recent)) is not None:
                 if self.forceprotocol is None:
                     self.handoff = "kermit"

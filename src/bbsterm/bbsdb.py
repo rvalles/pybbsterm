@@ -1,10 +1,10 @@
 import os
 import json
-import Dirs
-from Crc import Crc
+from . import dirs
+from .crc import Crc
 crc32 = Crc()
 def path():
-    return os.path.join(Dirs.configdir(), "bbs.json")
+    return os.path.join(dirs.configdir(), "bbs.json")
 def key(name):
     return f"{crc32.crc(name.encode('utf-8')):08x}"
 def load():

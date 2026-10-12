@@ -1,8 +1,7 @@
-#!/usr/bin/env python3
 import os
 import sys
 import argparse
-import BbsDb
+from . import bbsdb
 def parsetcp(spec):
     param = spec.split(':')
     if len(param) > 2:
@@ -37,7 +36,8 @@ def parseextensions(tokens, known, where):
 def extensionslabel(value):
     return ",".join(map(str, value)) if isinstance(value, list) else repr(value) #tolerates a hand-edited entry
 def main():
-    parser = argparse.ArgumentParser(description="ANSI-BBS terminal.")
+    os.environ.setdefault("SDL_VIDEO_X11_WMCLASS", "pybbsterm") #else pygame takes sys.argv[0]'s name, __main__.py under -m
+    parser = argparse.ArgumentParser(prog="pybbsterm", description="ANSI-BBS terminal.")
     parser.add_argument('-b', '--bbs', dest='bbs', action='store', metavar='hash|name', help="connect using a stored directory entry")
     parser.add_argument('-l', '--list', dest='list', action='store_true', help="list stored directory entries and exit")
     parser.add_argument('--save', dest='save', action='store', metavar='hash|name', help="save/update a directory entry instead of connecting")
@@ -58,20 +58,20 @@ def main():
         parser.error("--login and --password only apply with --save")
     #print(vars(args))
     if args.colorscheme == "help":
-        from Term import Term
+        from .term import Term
         term = Term()
         print(f"Color schemes available: {term.setcolorscheme(args.colorscheme)}")
         sys.exit(2)
     if args.extensions == "help":
-        from Term import Term
+        from .term import Term
         print("Extensions, off unless named with -x or in a directory entry:")
         for (name, what) in Term.knownextensions.items():
             print(f"  {name:<14} {what}")
         sys.exit(2)
     if args.list:
-        entries = BbsDb.load()
+        entries = bbsdb.load()
         if not entries:
-            print(f"No directory entries. Expected database at {BbsDb.path()}")
+            print(f"No directory entries. Expected database at {bbsdb.path()}")
             sys.exit(0)
         for entry in entries:
             if entry["type"] in ("tcp", "serial"):
@@ -86,11 +86,11 @@ def main():
                 creds = "[login]"
             if "extensions" in entry:
                 creds = f"{creds} ext:{extensionslabel(entry['extensions'])}".lstrip()
-            print(f"{BbsDb.key(entry['name'])}  {kind:<7} {BbsDb.describe(entry):<28} {entry['name']:<24} {creds}".rstrip())
+            print(f"{bbsdb.key(entry['name'])}  {kind:<7} {bbsdb.describe(entry):<28} {entry['name']:<24} {creds}".rstrip())
         sys.exit(0)
     if args.save:
-        entries = BbsDb.load()
-        entry = BbsDb.find(entries, args.save)
+        entries = bbsdb.load()
+        entry = bbsdb.find(entries, args.save)
         if not entry:
             if len(args.save) == 8 and all(c in "0123456789abcdefABCDEF" for c in args.save):
                 print(f"No entry with hash {args.save}. A hash can only update an existing entry, since it carries no name.")
@@ -110,16 +110,16 @@ def main():
             import getpass
             entry["password"] = getpass.getpass(f"Password for {entry['name']}: ")
         if args.extensions is not None:
-            from Term import Term
+            from .term import Term
             tokens = list(dict.fromkeys(args.extensions.split(',')))
             parseextensions(tokens, Term.knownextensions, "-x")
             if tokens == ["none"]:
                 entry.pop("extensions", None)
             else:
                 entry["extensions"] = tokens #as given, so all keeps meaning every extension
-        BbsDb.save(entries)
+        bbsdb.save(entries)
         ext = f" ext:{extensionslabel(entry['extensions'])}" if "extensions" in entry else ""
-        print(f"Saved {entry['name']!r} [{BbsDb.key(entry['name'])}] {entry['type']} {BbsDb.describe(entry)}{ext} to {BbsDb.path()}")
+        print(f"Saved {entry['name']!r} [{bbsdb.key(entry['name'])}] {entry['type']} {bbsdb.describe(entry)}{ext} to {bbsdb.path()}")
         sys.exit(0)
     endpoints = {'serial', 'tcp', 'replay', 'bbs'}.intersection({k: v for k, v in vars(args).items() if v is not None})
     if len(endpoints) != 1:
@@ -127,30 +127,30 @@ def main():
         sys.exit(2)
     bbsentry = None
     if args.bbs:
-        bbsentry = BbsDb.find(BbsDb.load(), args.bbs)
+        bbsentry = bbsdb.find(bbsdb.load(), args.bbs)
         if not bbsentry:
             print(f"No directory entry matching {args.bbs!r}. Try --list.")
             sys.exit(2)
         if bbsentry["type"] == "tcp":
-            from EndpointTCP import EndpointTCP
+            from .endpointtcp import EndpointTCP
             endpoint = EndpointTCP(host=bbsentry["address"], port=bbsentry.get("port", 23))
         elif bbsentry["type"] == "serial":
-            from EndpointSerial import EndpointSerial
+            from .endpointserial import EndpointSerial
             endpoint = EndpointSerial(device=bbsentry["address"], rate=bbsentry.get("port", 115200))
         else:
             print(f"Entry {bbsentry['name']!r} uses transport {bbsentry['type']!r}, which pybbsterm cannot speak.")
-            print(f"Edit {BbsDb.path()} and give it type tcp or serial, or: --save {BbsDb.key(bbsentry['name'])} -t host:port")
+            print(f"Edit {bbsdb.path()} and give it type tcp or serial, or: --save {bbsdb.key(bbsentry['name'])} -t host:port")
             sys.exit(2)
     if args.serial:
         (serialdev, serialrate) = parseserial(args.serial)
-        from EndpointSerial import EndpointSerial
+        from .endpointserial import EndpointSerial
         endpoint = EndpointSerial(device=serialdev, rate=serialrate)
     if args.tcp:
         (host, port) = parsetcp(args.tcp)
-        from EndpointTCP import EndpointTCP
+        from .endpointtcp import EndpointTCP
         endpoint = EndpointTCP(host=host, port=port)
     if args.replay:
-        from EndpointReplay import EndpointReplay
+        from .endpointreplay import EndpointReplay
         endpoint = EndpointReplay(path=args.replay)
     if len({'font', 'fontfile'}.intersection({k: v for k, v in vars(parser.parse_args()).items() if v is not None}))>1:
         print("Specify font or fontfile, not both.")
@@ -178,7 +178,7 @@ def main():
         if len(fontparam) > 1:
             fontsize = float(fontparam[1])
         fontname = fontparam[0]
-    from Term import Term
+    from .term import Term
     if args.extensions is not None:
         extensions = parseextensions(args.extensions.split(','), Term.knownextensions, "-x")
     elif bbsentry and "extensions" in bbsentry:
@@ -190,7 +190,7 @@ def main():
     term.repeat = args.repeat
     term.extensions = extensions
     term.autodownload = args.autodownload
-    from KeyboardTranslatorBasic import KeyboardTranslatorBasic
+    from .keyboardtranslatorbasic import KeyboardTranslatorBasic
     translator = KeyboardTranslatorBasic()
     term.setkeyboardtranslator(translator)
     if 'fontname' in locals():
@@ -210,9 +210,7 @@ def main():
         del result
     if bbsentry:
         term.setbbsentry(bbsentry)
-        print(f"Directory entry: {bbsentry['name']} [{BbsDb.key(bbsentry['name'])}]")
+        print(f"Directory entry: {bbsentry['name']} [{bbsdb.key(bbsentry['name'])}]")
     term.attach(endpoint)
     term.loop()
     return
-if __name__ == "__main__":
-    main()

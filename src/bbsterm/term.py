@@ -4,10 +4,10 @@ import threading
 import struct
 import time
 import os
-import Dirs
-from XferXmodem import XferXmodem, safename, freename
-from XferKermit import XferKermit, sendinit
-from Sixel import Sixel, REGISTERS
+from . import dirs
+from .xferxmodem import XferXmodem, safename, freename
+from .xferkermit import XferKermit, sendinit
+from .sixel import Sixel, REGISTERS
 class Term(object):
     CSI = '\x1b[' #ESC[
     caption = "pybbsterm (alt-x to quit)"
@@ -1325,8 +1325,8 @@ class Term(object):
         line = " ".join(f"{key}={self.logescape(value)}" for (key, value) in fields.items() if value is not None)
         print(f"\nTransfer log: {line}")
         try:
-            os.makedirs(Dirs.statedir(), exist_ok=True)
-            with open(os.path.join(Dirs.statedir(), "transfers.log"), "a") as fh:
+            os.makedirs(dirs.statedir(), exist_ok=True)
+            with open(os.path.join(dirs.statedir(), "transfers.log"), "a") as fh:
                 fh.write(line+"\n")
         except OSError as e: #a log that cannot be written must not end the session
             print(f"Could not write the transfer log: {e}")
