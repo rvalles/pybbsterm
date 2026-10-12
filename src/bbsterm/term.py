@@ -750,6 +750,13 @@ class Term(object):
             os.makedirs(directory, mode=0o700, exist_ok=True) #captures hold whatever the board sent, private mail included
             self.capture = open(os.path.join(directory, f"capture_{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}_{self.transfersource()}.log"), "wb")
             print(f"Capture started, file: {self.capture.name}.")
+        self.showcaption()
+        return
+    def showcaption(self):
+        status = ["capturing"] if self.capture else []
+        if self.pastequeue:
+            status.append(f"pasting {self.pastetotal-len(self.pastequeue)} of {self.pastetotal}, any key stops")
+        pygame.display.set_caption(" - ".join([self.caption, *status]))
         return
     def processkeyboardinput(self, key, mod, text=""):
         self.keyrepeatable = False #set by the actions that are meant to repeat while the key is held
@@ -920,7 +927,7 @@ class Term(object):
         self.endpoint.write(self.pastequeue.pop(0))
         self.pastesent = time.monotonic()
         if self.pastequeue:
-            pygame.display.set_caption(f"{self.caption} - pasting {self.pastetotal-len(self.pastequeue)} of {self.pastetotal}, any key stops")
+            self.showcaption()
         else:
             self.stoppaste(None)
         return
@@ -936,7 +943,7 @@ class Term(object):
     def stoppaste(self, note):
         self.pastequeue = []
         pygame.time.set_timer(self.pasteevent, 0)
-        pygame.display.set_caption(self.caption)
+        self.showcaption()
         if note:
             print(f"\n{note}")
         return
