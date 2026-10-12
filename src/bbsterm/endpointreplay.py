@@ -1,7 +1,6 @@
 import pygame
 import socket
 class EndpointReplay(object):
-    reliable = True
     def __init__(self, **kwargs):
         if (not "path" in kwargs):
             raise ValueError()

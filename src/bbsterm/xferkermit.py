@@ -53,7 +53,6 @@ class XferKermit(object):
     maxlx = 9000 #our long-packet limit, under C-Kermit 9.0's 9024 edge
     windowsize = 31 #the window we advertise
     caps = 2 | 4 | 8 | 16 #CAPAS bits we advertise: 2 long packets, 4 windows, 8 attributes, 16 RESEND
-    streamok = True #whether we offer streaming on reliable links
     retrylimit = 10
     strictnames = {"kermit": "Kermit"}
     def __init__(self, **kwargs):
@@ -66,7 +65,7 @@ class XferKermit(object):
         if not all(key in kwargs for key in required):
             raise ValueError()
         self.endpoint = kwargs["endpoint"]
-        self.forceprotocol = kwargs.get("forceprotocol") #send: kermit or kermit-resend; receive: None (auto), kermit, kermit-get or kermit-reget
+        self.forceprotocol = kwargs.get("forceprotocol") #send: kermit, kermit-stream or kermit-resend; receive: None (auto), kermit, kermit-get or kermit-reget
         self.logger = kwargs.get("logger") #called with one dict per file, for the transfer log
         self.errors = 0
         self.leftover = b''
@@ -108,7 +107,8 @@ class XferKermit(object):
         self.streaming = False
         return
     def offerstream(self):
-        return self.streamok and self.endpoint.reliable
+        #as with YMODEM-G, streaming is the sender's choice: ours offer it only when told to, and we always agree when receiving
+        return self.action == "receive" or self.forceprotocol == "kermit-stream"
     def myparams(self, chkt, rept, ebq):
         out = bytearray([tochar(self.maxl), tochar(10), tochar(0), 64, tochar(13), 35]) #MAXL TIME NPAD PADC EOL QCTL
         out.append(ebq or 89) #'Y': we never need 8th-bit prefixing, but agree to it

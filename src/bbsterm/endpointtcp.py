@@ -2,7 +2,6 @@ import pygame
 import socket
 import select
 class EndpointTCP(object):
-    reliable = True #TCP delivers in order or not at all: a transfer may stream
     def __init__(self, **kwargs):
         if (not "host" in kwargs) or (not "port" in kwargs):
             raise ValueError()

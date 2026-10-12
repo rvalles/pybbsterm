@@ -210,6 +210,7 @@ class Term(object):
             ("XMODEM-1K", "xmodem-1k"),
             ("XMODEM (plain)", "xmodem"),
             ("Kermit", "kermit"),
+            ("Kermit streaming", "kermit-stream"),
             ("Kermit RESEND, resume an interrupted upload", "kermit-resend")
             ]
         self.receiveprotocols = [
@@ -1059,7 +1060,7 @@ class Term(object):
             if len(self.overlaypicked) == 1:
                 self.overlaychoices = self.overlayprotocols
             else: #XMODEM carries a single file
-                self.overlaychoices = [(f"YMODEM batch, {len(self.overlaypicked)} files", "ymodem"), (f"YMODEM-G batch, {len(self.overlaypicked)} files", "ymodem-g"), (f"Kermit batch, {len(self.overlaypicked)} files", "kermit")]
+                self.overlaychoices = [(f"YMODEM batch, {len(self.overlaypicked)} files", "ymodem"), (f"YMODEM-G batch, {len(self.overlaypicked)} files", "ymodem-g"), (f"Kermit batch, {len(self.overlaypicked)} files", "kermit"), (f"Kermit streaming batch, {len(self.overlaypicked)} files", "kermit-stream")]
             self.overlayfilesel = self.overlaysel
             self.overlayfiletop = self.overlaytop
             self.overlay = "protocolpicker"

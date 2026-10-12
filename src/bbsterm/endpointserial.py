@@ -1,7 +1,6 @@
 import pygame
 import serial
 class EndpointSerial(object):
-    reliable = False #a line may drop or garble bytes: transfers keep their acknowledgements
     def __init__(self, **kwargs):
         if (not "device" in kwargs) or (not "rate" in kwargs):
             raise ValueError()
