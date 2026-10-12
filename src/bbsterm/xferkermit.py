@@ -444,7 +444,7 @@ class XferKermit(object):
         return
     def findpartial(self):
         #the newest .part of this name from an earlier session with the same board; the answer carries its length
-        parts = [p for p in glob.glob(os.path.join(self.directory, "[0-9]"*6, f"*_{self.source}", os.path.basename(self.part))) if p != self.part and os.path.getsize(p)]
+        parts = [p for p in glob.glob(os.path.join(glob.escape(self.directory), "[0-9]"*6, f"*_{self.source}", glob.escape(os.path.basename(self.part)))) if p != self.part and os.path.getsize(p)]
         if not parts:
             return b''
         part = max(parts, key=os.path.getmtime)
