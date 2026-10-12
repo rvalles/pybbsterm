@@ -300,7 +300,7 @@ class XferKermit(object):
             self.nak(self.wanted())
             return
         self.errors += 1
-        if self.streaming: #nothing can be resent on a stream
+        if self.streaming and self.action == "receive": #streamed data cannot come again; a sender drops a bad answer as it drops stale ones, such as a Send-Init's second ACK
             self.cancel(f"Bad packet in the {self.protocol} stream")
         return
     def received(self, seq, ptype, data):
