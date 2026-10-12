@@ -46,7 +46,7 @@ class XferXmodem(object):
         if self.action == "send":
             self.setupsend(kwargs["paths"])
         else:
-            self.setupreceive(kwargs["directory"], kwargs["stamp"], kwargs["source"], kwargs.get("name"))
+            self.setupreceive(kwargs["directory"], kwargs["stamp"], kwargs["source"], kwargs.get("name"), kwargs.get("flat", False))
         return
     def setupsend(self, paths):
         self.ymodem = self.forceprotocol in ("ymodem", "ymodem-fallback", "ymodem-g")
@@ -311,9 +311,11 @@ class XferXmodem(object):
             else:
                 self.finish("Complete")
         return self.done
-    def setupreceive(self, directory, stamp, source, name):
+    def setupreceive(self, directory, stamp, source, name, flat):
         self.monthdir = os.path.join(directory, stamp[:6])
         self.sessiondir = os.path.join(self.monthdir, f"{stamp}_{source}") #one per YMODEM session, so a batch never meets existing files
+        if flat: #everything straight into directory, as the transfer tool wants
+            self.monthdir = self.sessiondir = directory
         self.xname = safename(name or f"{stamp}_{source}.bin")
         self.namedbydefault = False
         self.ymodem = {None: None, "ymodem": True, "ymodem-g": True}.get(self.forceprotocol, False) #None until the first block tells

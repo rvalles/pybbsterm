@@ -88,7 +88,7 @@ class XferKermit(object):
         if self.action == "send":
             self.setupsend(kwargs["paths"])
         else:
-            self.setupreceive(kwargs["directory"], kwargs["stamp"], kwargs["source"], kwargs.get("name"))
+            self.setupreceive(kwargs["directory"], kwargs["stamp"], kwargs["source"], kwargs.get("name"), kwargs.get("flat", False))
         return
     def setparams(self):
         #the protocol manual's defaults, in force until the Send-Init exchange
@@ -313,11 +313,14 @@ class XferKermit(object):
         else:
             self.sendpacket(seq, ptype, data)
         return
-    def setupreceive(self, directory, stamp, source, name):
+    def setupreceive(self, directory, stamp, source, name, flat):
         self.directory = directory
         self.source = source
+        self.flat = flat
         self.monthdir = os.path.join(directory, stamp[:6])
         self.sessiondir = os.path.join(self.monthdir, f"{stamp}_{source}")
+        if flat: #everything straight into directory, as the transfer tool wants
+            self.monthdir = self.sessiondir = directory
         self.destination = self.sessiondir
         self.remotename = name
         self.file = None
@@ -444,7 +447,10 @@ class XferKermit(object):
         return
     def findpartial(self):
         #the newest .part of this name from an earlier session with the same board; the answer carries its length
-        parts = [p for p in glob.glob(os.path.join(glob.escape(self.directory), "[0-9]"*6, f"*_{self.source}", glob.escape(os.path.basename(self.part)))) if p != self.part and os.path.getsize(p)]
+        if self.flat: #one directory: the earlier .part has the name freename steered this file away from
+            parts = [p for p in [os.path.join(self.directory, safename(self.remote)+".part")] if p != self.part and os.path.exists(p) and os.path.getsize(p)]
+        else:
+            parts = [p for p in glob.glob(os.path.join(glob.escape(self.directory), "[0-9]"*6, f"*_{self.source}", glob.escape(os.path.basename(self.part)))) if p != self.part and os.path.getsize(p)]
         if not parts:
             return b''
         part = max(parts, key=os.path.getmtime)
