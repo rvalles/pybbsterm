@@ -1,54 +1,54 @@
-import pygame
 import serial
+import threading
 class EndpointSerial(object):
     def __init__(self, **kwargs):
         if (not "device" in kwargs) or (not "rate" in kwargs):
             raise ValueError()
         self.serialdev = kwargs['device']
         self.serialrate = kwargs['rate']
+        self.serial = None
+        self.ending = threading.Lock()
+        self.ended = False
         return
-    def setuploop(self, **kwargs):
-        if (not "readevent" in kwargs) or (not "closeevent" in kwargs) or (not "readslot" in kwargs):
-            raise ValueError()
-        self.readevent = kwargs["readevent"]
-        self.closeevent = kwargs["closeevent"]
-        self.readslot = kwargs["readslot"]
+    def open(self, deliver, closed):
+        #deliver(data) returns once the data is taken, and what arrives meanwhile comes in the next read; closed() comes once, at the end
+        (self.deliver, self.closed) = (deliver, closed)
         self.serial = serial.Serial(self.serialdev, self.serialrate, exclusive=True)
+        threading.Thread(target=self.reader, args=(self.serial,), daemon=True).start()
         return
-    def loop(self):
-        while True:
-            self.readslot.acquire() #until Term has taken the previous read
-            try:
-                if incoming := self.serial.read(self.serial.in_waiting or 1):
-                    pygame.event.post(pygame.event.Event(self.readevent, data=incoming))
-                else:
-                    break
-            except:
-                break
-        if self.serial:
-            pygame.event.post(pygame.event.Event(self.closeevent))
-            self.serial = None
+    def reader(self, port):
+        try:
+            while incoming := port.read(port.in_waiting or 1): #empty only after cancel_read
+                self.deliver(incoming)
+        except Exception: #a port closed under the read raises TypeError or SerialException
+            pass
+        self.end()
+        return
+    def end(self):
+        with self.ending:
+            (ended, self.ended) = (self.ended, True)
+        if not ended:
+            self.closed()
         return
     def write(self, data):
         if self.serial:
             try:
                 self.serial.write(data)
             except OSError:
-                self.serial = None
-                pygame.event.post(pygame.event.Event(self.closeevent))
+                self.close()
         return
-    def close(self):
-        if self.serial:
-            serial = self.serial
-            self.serial = None
+    def close(self, drain=False):
+        (port, self.serial) = (self.serial, None)
+        if port:
             try:
-                serial.cancel_read()
-                serial.cancel_write()
+                if drain: #the last packet out before the port goes
+                    port.flush()
+                port.cancel_read()
+                port.cancel_write()
             except OSError:
                 pass
-            serial.close()
-            pygame.event.post(pygame.event.Event(self.closeevent))
-            self.readslot.release() #a reader waiting for the slot wakes up and ends
+            port.close()
+        self.end()
         return
     def writable(self):
         return bool(self.serial) and self.serial.out_waiting < 4096 #room left in the output buffer

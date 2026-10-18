@@ -145,7 +145,7 @@ class Term(object):
         self.bright = False
         self.readevent = pygame.event.custom_type()
         self.closeevent = pygame.event.custom_type()
-        self.readslot = threading.Semaphore() #one read in flight: a board sending faster than we draw is slowed by TCP, not queued as events
+        self.readslot = threading.Semaphore(0) #one read in flight: deliver() waits on it until the loop has drawn the read, so a board sending faster than we draw is slowed by TCP, not queued as events
         self.controlsequence = False
         self.controlsequencedata = b''
         self.controlsequencecmdseen = set()
@@ -232,12 +232,19 @@ class Term(object):
         self.endpoint = endpoint
         self.autotyped = False
         try:
-            endpoint.setuploop(readevent=self.readevent, closeevent=self.closeevent, readslot=self.readslot)
+            endpoint.open(self.deliver, self.lineclosed)
         except OSError as e:
             print(f"\nCould not connect: {e}")
             self.endpoint = False
-            return
-        threading.Thread(target=self.endpoint.loop, args=()).start()
+        return
+    def deliver(self, data):
+        #from the endpoint's reader: returns once the loop has drawn this read
+        pygame.event.post(pygame.event.Event(self.readevent, data=data))
+        self.readslot.acquire()
+        return
+    def lineclosed(self):
+        pygame.event.post(pygame.event.Event(self.closeevent))
+        self.readslot.release() #a reader still waiting in deliver() ends, even once the loop has stopped drawing
         return
     def setkeyboardtranslator(self, translator):
         self.keyboardtranslator = translator

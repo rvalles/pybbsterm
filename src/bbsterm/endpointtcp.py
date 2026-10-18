@@ -1,6 +1,6 @@
-import pygame
 import socket
 import select
+import threading
 class EndpointTCP(object):
     def __init__(self, **kwargs):
         if (not "host" in kwargs) or (not "port" in kwargs):
@@ -8,49 +8,55 @@ class EndpointTCP(object):
         self.host = kwargs["host"]
         self.port = kwargs["port"]
         self.sockbufsize = 16384
+        self.sock = None
+        self.eof = threading.Event()
+        self.ending = threading.Lock()
+        self.ended = False
         return
-    def setuploop(self, **kwargs):
-        if (not "readevent" in kwargs) or (not "closeevent" in kwargs) or (not "readslot" in kwargs):
-            raise ValueError()
-        self.readevent = kwargs["readevent"]
-        self.closeevent = kwargs["closeevent"]
-        self.readslot = kwargs["readslot"]
+    def open(self, deliver, closed):
+        #deliver(data) returns once the data is taken, so a board sending faster than it is drawn is slowed by TCP; closed() comes once, at the end
+        (self.deliver, self.closed) = (deliver, closed)
         self.sock = socket.create_connection((self.host, self.port), timeout=5)
-        self.sock.settimeout(None) #loop() blocks on recv, a timeout there reads as a disconnect
+        self.sock.settimeout(None) #the reader blocks on recv, where a timeout would read as a disconnect
+        threading.Thread(target=self.reader, args=(self.sock,), daemon=True).start()
         return
-    def loop(self):
-        while True:
-            self.readslot.acquire() #until Term has taken the previous read
-            try:
-                if incoming := self.sock.recv(self.sockbufsize):
-                    pygame.event.post(pygame.event.Event(self.readevent, data=incoming))
-                else:
-                    break
-            except:
-                break
-        if self.sock:
-            pygame.event.post(pygame.event.Event(self.closeevent))
-            self.sock = None
+    def reader(self, sock):
+        try:
+            while incoming := sock.recv(self.sockbufsize):
+                self.deliver(incoming)
+        except Exception: #the socket closed under the read, or the consumer gone, as a terminal that has quit
+            pass
+        self.eof.set()
+        self.end()
+        return
+    def end(self):
+        with self.ending:
+            (ended, self.ended) = (self.ended, True)
+        if not ended:
+            self.closed()
         return
     def write(self, data):
         if self.sock:
             try:
                 self.sock.sendall(data)
             except OSError:
-                self.sock = None
-                pygame.event.post(pygame.event.Event(self.closeevent))
+                self.close()
         return
-    def close(self):
-        if self.sock:
-            sock = self.sock
-            self.sock = None
+    def close(self, drain=False):
+        (sock, self.sock) = (self.sock, None)
+        if sock:
+            if drain: #half-close and give the peer a moment: closing with its bytes unread resets the connection, which can take our last packet with it
+                try:
+                    sock.shutdown(socket.SHUT_WR)
+                except OSError:
+                    pass
+                self.eof.wait(1)
             try:
                 sock.shutdown(socket.SHUT_RDWR)
             except OSError:
                 pass
             sock.close()
-            pygame.event.post(pygame.event.Event(self.closeevent))
-            self.readslot.release() #a reader waiting for the slot wakes up and ends
+        self.end()
         return
     def writable(self):
         #whether a write would leave without blocking, for senders that stream
