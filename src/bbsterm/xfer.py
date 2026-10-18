@@ -5,8 +5,6 @@ import time
 import queue
 import shutil
 import signal
-import socket
-import select
 import argparse
 import tempfile
 import threading
@@ -15,6 +13,8 @@ from . import bbsdb, xferlog
 from .cli import parsetcp, parseserial
 from .xferxmodem import XferXmodem, safename
 from .xferkermit import XferKermit
+from .endpointstdio import EndpointStdio
+from .endpointtcp import EndpointTCP
 sendprotocols = {"ymodem-fallback": "ymodem-fallback", "ymodem": "ymodem", "ymodem-g": "ymodem-g", "xmodem-auto": None, "xmodem-1k": "xmodem-1k", "xmodem-crc": "xmodem-crc", "xmodem": "xmodem", "kermit": "kermit", "kermit-stream": "kermit-stream", "kermit-resend": "kermit-resend"}
 receiveprotocols = {"auto": None, "ymodem": "ymodem", "ymodem-g": "ymodem-g", "xmodem-1k": "xmodem-1k", "xmodem-crc": "xmodem-crc", "xmodem": "xmodem", "kermit": "kermit", "kermit-get": "kermit-get", "kermit-reget": "kermit-reget"}
 def writeall(fd, data):
@@ -35,101 +35,6 @@ def formatsize(count):
     return f"{int(count)} B"
 def formatduration(seconds):
     return f"{int(seconds)//60}:{int(seconds)%60:02d}"
-class StdioLine(object):
-    def start(self, inbox):
-        self.inbox = inbox
-        threading.Thread(target=self.reader, daemon=True).start() #daemon: nothing can unblock a read on fd 0
-        return
-    def reader(self):
-        try:
-            while data := os.read(0, 16384):
-                self.inbox.put(data)
-        except OSError: #EIO once a pty's other side is gone
-            pass
-        self.inbox.put(None)
-        return
-    def write(self, data):
-        try:
-            writeall(1, data)
-        except OSError:
-            self.inbox.put(None)
-        return
-    def writable(self):
-        return os.name == "nt" or bool(select.select([], [1], [], 0)[1]) #Windows selects only sockets
-    def describe(self):
-        return "stdio"
-    def close(self):
-        return
-class TcpLine(object):
-    def __init__(self, host, port):
-        (self.host, self.port) = (host, port)
-        self.sock = socket.create_connection((host, port), timeout=5)
-        self.sock.settimeout(None)
-        self.eof = threading.Event()
-    def start(self, inbox):
-        self.inbox = inbox
-        threading.Thread(target=self.reader, daemon=True).start()
-        return
-    def reader(self):
-        try:
-            while data := self.sock.recv(16384):
-                self.inbox.put(data)
-        except OSError:
-            pass
-        self.eof.set()
-        self.inbox.put(None)
-        return
-    def write(self, data):
-        try:
-            self.sock.sendall(data)
-        except OSError:
-            self.inbox.put(None)
-        return
-    def writable(self):
-        return bool(select.select([], [self.sock], [], 0)[1])
-    def describe(self):
-        return f"tcp:{self.host}:{self.port}"
-    def close(self):
-        #half-close and give the peer a moment: closing with its bytes unread resets the connection, which can take our last packet with it
-        try:
-            self.sock.shutdown(socket.SHUT_WR)
-        except OSError:
-            pass
-        self.eof.wait(1)
-        self.sock.close()
-        return
-class SerialLine(object):
-    def __init__(self, device, rate):
-        import serial #only here, so the other lines work without pyserial
-        (self.device, self.rate) = (device, rate)
-        self.serial = serial.Serial(device, rate, exclusive=True)
-    def start(self, inbox):
-        self.inbox = inbox
-        threading.Thread(target=self.reader, daemon=True).start()
-        return
-    def reader(self):
-        try:
-            while data := self.serial.read(self.serial.in_waiting or 1): #empty only after cancel_read
-                self.inbox.put(data)
-        except OSError:
-            pass
-        self.inbox.put(None)
-        return
-    def write(self, data):
-        try:
-            self.serial.write(data)
-        except OSError:
-            self.inbox.put(None)
-        return
-    def writable(self):
-        return self.serial.out_waiting < 4096 #room left in the output buffer
-    def describe(self):
-        return f"serial:{self.device}@{self.rate}"
-    def close(self):
-        self.serial.flush()
-        self.serial.cancel_read()
-        self.serial.close()
-        return
 class Report(object):
     #progress and messages on stderr, since stdout may carry the line or the data
     def __init__(self, quiet, mute):
@@ -257,31 +162,20 @@ def main():
             while chunk := os.read(0, 65536):
                 fh.write(chunk)
         files = [spooled if f == "-" else f for f in files]
-    try:
-        if args.stdio:
-            line = StdioLine()
-        elif host:
-            line = TcpLine(host, port)
-        else:
-            line = SerialLine(device, rate)
-    except OSError as e:
-        print(f"pybbsterm-xfer: cannot open {host or device}: {e}", file=sys.stderr)
-        if spooldir:
-            shutil.rmtree(spooldir)
-        return 1
+    if args.stdio:
+        line = EndpointStdio()
+    elif host:
+        line = EndpointTCP(host=host, port=port)
+    else:
+        from .endpointserial import EndpointSerial #only here, so the other lines work without pyserial
+        line = EndpointSerial(device=device, rate=rate)
     report = Report(args.quiet, args.stdio and sameline(2, 1))
     sink = sys.stderr if args.verbose and not report.mute else open(os.devnull, "w")
     stop = []
     signal.signal(signal.SIGINT, lambda signum, frame: stop.append("Cancelled by user"))
     signal.signal(signal.SIGTERM, lambda signum, frame: stop.append("Terminated"))
-    if os.name != "nt":
-        for fd in ([0, 1] if args.stdio else [1] if tostdout else []):
-            os.set_blocking(fd, True) #an inherited O_NONBLOCK would make os.read and os.write fail instead of waiting
-    saved = None
-    if args.stdio and os.name != "nt" and os.isatty(0):
-        import termios, tty
-        saved = termios.tcgetattr(0)
-        tty.setraw(0, termios.TCSANOW) #not the default TCSAFLUSH, which would discard what the peer has already sent
+    if tostdout and os.name != "nt":
+        os.set_blocking(1, True) #an inherited O_NONBLOCK would make os.write fail instead of waiting
     stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
     label = bbsname or host or (os.path.basename(device) if device else "stdio")
     source = "".join(c if c.isalnum() or c in "._-" else "_" for c in label)[:40] or "bbs"
@@ -319,8 +213,12 @@ def main():
         copier = threading.Thread(target=writer)
         copier.start()
     inbox = queue.Queue()
-    line.start(inbox)
     try:
+        try:
+            line.open(inbox.put, lambda: inbox.put(None)) #inside the try, so the finally below closes the line, and puts a tty back, whatever happens
+        except OSError as e:
+            report.say(f"pybbsterm-xfer: cannot open {host or device or 'stdio'}: {e}", True)
+            return 1
         with contextlib.redirect_stdout(sink): #the protocols print diagnostics, which must not reach a stdout carrying the line or the data
             if args.action == "send":
                 cls = XferKermit if args.protocol.startswith("kermit") else XferXmodem
@@ -337,9 +235,7 @@ def main():
                 drive(x, inbox, stop, report)
     finally:
         report.clear()
-        line.close()
-        if saved:
-            termios.tcsetattr(0, termios.TCSANOW, saved)
+        line.close(drain=True)
         if tostdout:
             outbox.put(None)
             copier.join()
