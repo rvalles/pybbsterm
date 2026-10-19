@@ -714,6 +714,11 @@ class XferKermit(object):
     def acknowledged(self, seq, data):
         entry = self.table.pop(seq)
         self.rtt = time.monotonic()-entry["sent"]
+        if entry["resent"]: #what went out before this resend and is still unacknowledged was lost too, or thrown away by a go-back-N receiver such as E-Kermit
+            for other in [s for (s, o) in self.table.items() if o["sent"] < entry["sent"]]:
+                self.resendpacket(other)
+                if self.done:
+                    return
         ptype = entry["ptype"]
         for other in self.table.values(): #the receiver is alive: only unanswered resends count
             other["retries"] = 0
