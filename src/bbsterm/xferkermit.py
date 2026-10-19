@@ -650,6 +650,7 @@ class XferKermit(object):
         self.sha = hashlib.sha256()
         self.seq = 0
         self.table = {} #packets awaiting their ACK, oldest first
+        self.rtt = 0 #the last acknowledged packet's time from sending to its ACK
         self.attempts = 0
         self.junkruns = 0
         self.interrupt = None
@@ -665,7 +666,7 @@ class XferKermit(object):
             self.fileacked = min(self.fileacked+size, self.filesize)
             self.acked = self.donebytes+self.fileacked
         else:
-            self.table[seq] = dict(buf=buf, sent=time.monotonic(), retries=0, size=size, ptype=ptype, count=self.seq)
+            self.table[seq] = dict(buf=buf, sent=time.monotonic(), retries=0, size=size, ptype=ptype, count=self.seq, suspect=False)
         self.endpoint.write(buf)
         self.seq += 1
         return seq
@@ -682,6 +683,7 @@ class XferKermit(object):
                 self.cancel("Too many retries")
             return
         entry["sent"] = time.monotonic()
+        entry["suspect"] = False
         self.endpoint.write(entry["buf"])
         return
     def sendinit(self):
@@ -701,13 +703,14 @@ class XferKermit(object):
             if self.streaming:
                 return
             oldest = next(iter(self.table), None)
-            if self.window == 1 and oldest is not None and seq == (oldest-1) % 64 and time.monotonic()-self.table[oldest]["sent"] > 1: #the previous packet acknowledged again, and not just a duplicate: ours was lost
-                self.resendpacket(oldest)
+            if self.window == 1 and oldest is not None and seq == (oldest-1) % 64: #the previous packet acknowledged again: a duplicate, or G-Kermit's answer to a damaged packet, as it never NAKs
+                self.table[oldest]["suspect"] = True
             return
         self.acknowledged(seq, data)
         return
     def acknowledged(self, seq, data):
         entry = self.table.pop(seq)
+        self.rtt = time.monotonic()-entry["sent"]
         ptype = entry["ptype"]
         for other in self.table.values(): #the receiver is alive: only unanswered resends count
             other["retries"] = 0
@@ -828,7 +831,8 @@ class XferKermit(object):
                 self.cancel("Receiver stopped mid-stream")
         elif self.table:
             oldest = next(iter(self.table))
-            if now-self.table[oldest]["sent"] > (5 if self.state == "sinit" else self.timeout):
+            entry = self.table[oldest]
+            if now-entry["sent"] > (5 if self.state == "sinit" else self.timeout) or (entry["suspect"] and now-entry["sent"] > max(1, 1.5*self.rtt)): #a suspect packet's own ACK would have come within a round trip and a half
                 self.resendpacket(oldest)
         if not self.done and self.state == "sdata":
             self.fill()
