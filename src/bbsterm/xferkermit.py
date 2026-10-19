@@ -300,6 +300,8 @@ class XferKermit(object):
             self.nak(self.wanted())
             return
         self.errors += 1
+        if self.action == "send" and self.table and not self.streaming: #a damaged answer, perhaps the ACK we wait for: resend as after a repeated previous ACK
+            self.table[next(iter(self.table))]["suspect"] = True
         if self.streaming and self.action == "receive": #streamed data cannot come again; a sender drops a bad answer as it drops stale ones, such as a Send-Init's second ACK
             self.cancel(f"Bad packet in the {self.protocol} stream")
         return
@@ -666,7 +668,7 @@ class XferKermit(object):
             self.fileacked = min(self.fileacked+size, self.filesize)
             self.acked = self.donebytes+self.fileacked
         else:
-            self.table[seq] = dict(buf=buf, sent=time.monotonic(), retries=0, size=size, ptype=ptype, count=self.seq, suspect=False)
+            self.table[seq] = dict(buf=buf, sent=time.monotonic(), retries=0, size=size, ptype=ptype, count=self.seq, suspect=False, resent=False)
         self.endpoint.write(buf)
         self.seq += 1
         return seq
@@ -684,6 +686,7 @@ class XferKermit(object):
             return
         entry["sent"] = time.monotonic()
         entry["suspect"] = False
+        entry["resent"] = True
         self.endpoint.write(entry["buf"])
         return
     def sendinit(self):
@@ -692,7 +695,7 @@ class XferKermit(object):
     def sendpacket(self, seq, ptype, data):
         if ptype == b'N':
             if seq in self.table:
-                if self.state != "sdata" or time.monotonic()-self.table[seq]["sent"] > 1: #a receiver with a full window NAKs on every arrival: one resend a second is plenty
+                if self.state != "sdata" or not self.table[seq]["resent"] or time.monotonic()-self.table[seq]["sent"] > 1: #the first NAK resends at once; a receiver with a full window NAKs on every arrival, so later ones resend once a second
                     self.resendpacket(seq)
             elif self.state == "sdata" and self.window == 1 and self.table and seq == (next(iter(self.table))+1) % 64: #NAK for the next packet: the ACK for this one was lost
                 self.acknowledged(next(iter(self.table)), b'')
