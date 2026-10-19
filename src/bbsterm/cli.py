@@ -13,7 +13,7 @@ def parsetcp(spec):
 def parseserial(spec):
     param = spec.split(',')
     if len(param) > 2:
-        print("Serial: Too many colons.")
+        print("Serial: Too many commas.")
         sys.exit(2)
     if len(param) > 1:
         return (param[0], int(param[1]))
