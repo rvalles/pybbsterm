@@ -340,7 +340,7 @@ class XferKermit(object):
         if self.forceprotocol in ("kermit-get", "kermit-reget"):
             self.sendrequest()
         elif self.forceprotocol == "kermit":
-            self.sendrequest()
+            self.deadline = time.monotonic()+1 #the first NAK after a quiet second: one sent while a Send-Init waits brings a repeat, and a second ACK ends G-Kermit's stream
         else:
             self.deadline = time.monotonic()+self.timeout #auto: the Send-Init is already in hand, or on its way
         return
@@ -391,8 +391,8 @@ class XferKermit(object):
             self.finish("Complete")
         return
     def startreceive(self, seq, data):
-        if self.state != "rinit": #a repeated Send-Init: our ACK was lost
-            if self.expected == 1:
+        if self.state != "rinit": #a repeated Send-Init: our ACK was lost, unless it follows within a second, answering our NAK
+            if self.expected == 1 and time.monotonic()-self.initacked > 1:
                 self.endpoint.write(self.lastack)
             return
         (chkt, kind, rept, qbin) = self.takeparams(data, False)
@@ -402,6 +402,7 @@ class XferKermit(object):
             (chkt, kind) = (49, 1)
         self.lastack = self.frame(b'Y', 0, self.myparams(chkt, self.rept, self.ebq), 3 if self.force3 else 1)
         self.endpoint.write(self.lastack)
+        self.initacked = time.monotonic()
         self.chk = kind
         self.starttime = time.monotonic()
         self.expected = 1
