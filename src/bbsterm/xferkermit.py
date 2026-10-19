@@ -432,7 +432,7 @@ class XferKermit(object):
         return
     def receiveattributes(self, data):
         i = 0
-        resume = b''
+        offered = False
         while i+1 < len(data):
             (code, n) = (data[i], unchar(data[i+1]))
             value = data[i+2:i+2+n]
@@ -443,8 +443,11 @@ class XferKermit(object):
                 self.filesize = self.size = int(value)*1024
             elif code == 35: #'#': creation date
                 self.filemtime = self.parsedate(value)
+            elif code == 34: #'"': the file type, A for text
+                self.text = value[:1] == b'A'
             elif code == 43 and value[:1] == b'R': #'+R': the sender offers to resume our partial file
-                resume = self.findpartial()
+                offered = True
+        resume = self.findpartial() if offered and not self.text else b'' #a converted text partial's length means nothing to the sender
         self.ack(self.expected, resume)
         self.expected += 1
         return
@@ -535,17 +538,27 @@ class XferKermit(object):
         (self.remote, self.final, self.part, self.path, self.destination) = (remote, final, final+".part", final, directory)
         (self.filesize, self.filemtime, self.fileacked, self.filestart) = (None, None, 0, time.time())
         (self.size, self.acked) = (None, 0)
+        (self.text, self.heldcr) = (False, False)
         self.sha = hashlib.sha256()
         self.starttime = time.monotonic() #progress, rate and ETA are the current file's
         self.status = "Receiving, "+self.describe()
         return True
     def writedata(self, data):
+        if self.text: #text's CRLF becomes LF whatever the host; a CR ending a packet waits for what follows
+            data = (b'\r' if self.heldcr else b'')+data
+            self.heldcr = data.endswith(b'\r')
+            if self.heldcr:
+                data = data[:-1]
+            data = data.replace(b'\r\n', b'\n')
         self.file.write(data)
         self.sha.update(data)
         self.fileacked += len(data)
         self.acked = self.fileacked
         return
     def completefile(self):
+        if self.heldcr: #a lone CR at the very end
+            (self.text, self.heldcr) = (False, False)
+            self.writedata(b'\r')
         self.file.close()
         self.file = None
         if self.filemtime:
