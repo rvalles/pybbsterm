@@ -96,7 +96,7 @@ def main():
         command = commands[action] = actions.add_parser(action, help=f"{action} files")
         line = command.add_mutually_exclusive_group(required=True)
         line.add_argument('-b', '--bbs', metavar='hash|name', help="connect using a stored directory entry")
-        line.add_argument('-s', '--serial', metavar='dev[,rate]', help="use a serial port")
+        line.add_argument('-s', '--serial', metavar='dev[,rate]', help="use a serial port, or a pyserial URL such as rfc2217://host:port")
         line.add_argument('-t', '--tcp', metavar='host[:port]', help="make a TCP connection")
         line.add_argument('--stdio', action='store_true', help="talk the protocol on stdin and stdout, as a BBS or another terminal runs an external protocol")
         command.add_argument('-p', '--protocol', choices=protocols, default=default, help=f"default: {default}")

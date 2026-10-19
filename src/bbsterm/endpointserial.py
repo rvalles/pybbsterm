@@ -13,12 +13,12 @@ class EndpointSerial(object):
     def open(self, deliver, closed):
         #deliver(data) returns once the data is taken, and what arrives meanwhile comes in the next read; closed() comes once, at the end
         (self.deliver, self.closed) = (deliver, closed)
-        self.serial = serial.Serial(self.serialdev, self.serialrate, exclusive=True)
+        self.serial = serial.serial_for_url(self.serialdev, self.serialrate, exclusive=True) #a device, or a URL such as rfc2217://host:port
         threading.Thread(target=self.reader, args=(self.serial,), daemon=True).start()
         return
     def reader(self, port):
         try:
-            while incoming := port.read(port.in_waiting or 1): #empty only after cancel_read
+            while incoming := port.read(port.in_waiting or 1): #empty only after cancel_read, or once a URL port's connection ends
                 self.deliver(incoming)
         except Exception: #a port closed under the read raises TypeError or SerialException
             pass
@@ -43,15 +43,16 @@ class EndpointSerial(object):
             try:
                 if drain: #the last packet out before the port goes
                     port.flush()
-                port.cancel_read()
-                port.cancel_write()
+                if hasattr(port, "cancel_read"): #URL ports have none: closing ends their reads
+                    port.cancel_read()
+                    port.cancel_write()
             except OSError:
                 pass
             port.close()
         self.end()
         return
     def writable(self):
-        return bool(self.serial) and self.serial.out_waiting < 4096 #room left in the output buffer
+        return bool(self.serial) and getattr(self.serial, "out_waiting", 0) < 4096 #room left in the output buffer; URL ports block in write instead
     def describe(self):
         return f"serial:{self.serialdev}@{self.serialrate}"
     def user(self, callno):

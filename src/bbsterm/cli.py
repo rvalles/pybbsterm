@@ -43,7 +43,7 @@ def main():
     parser.add_argument('--save', dest='save', action='store', metavar='hash|name', help="save/update a directory entry instead of connecting")
     parser.add_argument('--login', dest='login', action='store', metavar='user', help="set the login on the entry being saved")
     parser.add_argument('--password', dest='password', action='store_true', help="prompt for the password of the entry being saved")
-    parser.add_argument('-s', '--serial', dest='serial', action='store', metavar='dev[,rate]', help="attach to a serial port")
+    parser.add_argument('-s', '--serial', dest='serial', action='store', metavar='dev[,rate]', help="attach to a serial port, or a pyserial URL such as rfc2217://host:port")
     parser.add_argument('-t', '--tcp', dest='tcp', action='store', metavar='host[:port]', help="make a TCP connection")
     parser.add_argument('-r', '--replay', dest='replay', action='store', metavar='logfile', help="replay a capture log")
     parser.add_argument('--scheme', dest='colorscheme', action='store', metavar='colorscheme', help="pick a color scheme")
