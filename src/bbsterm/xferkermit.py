@@ -1,3 +1,4 @@
+import io
 import os
 import time
 import glob
@@ -85,7 +86,7 @@ class XferKermit(object):
         self.destination = ""
         self.setparams()
         if self.action == "send":
-            self.setupsend(kwargs["paths"])
+            self.setupsend(kwargs["paths"], kwargs.get("text"))
         else:
             self.setupreceive(kwargs["directory"], kwargs["stamp"], kwargs["source"], kwargs.get("name"), kwargs.get("flat", False))
         return
@@ -649,9 +650,10 @@ class XferKermit(object):
         self.status = status
         self.leftover = leftover
         return
-    def setupsend(self, paths):
+    def setupsend(self, paths, text=None):
         self.resend = self.forceprotocol == "kermit-resend"
-        self.files = []
+        self.screen = text is not None #a server's text reply, (header, bytes), goes under an X header to the client's screen
+        self.files = [(text[0], io.BytesIO(text[1]), len(text[1]), None)] if self.screen else []
         for path in paths:
             fh = open(path, "rb")
             st = os.fstat(fh.fileno())
@@ -743,8 +745,8 @@ class XferKermit(object):
                 self.cancel("Receiver cannot resume (no RESEND)")
                 return
             self.sendfile()
-        elif ptype == b'F':
-            if self.attributes:
+        elif ptype in (b'F', b'X'):
+            if self.attributes and not self.screen:
                 self.sendattributes()
             else:
                 self.startdata()
@@ -766,7 +768,7 @@ class XferKermit(object):
         return
     def sendfile(self):
         self.status = "Sending, "+self.describe()
-        self.put(b'F', self.encode(os.fsencode(os.path.basename(self.path)), min(self.spsiz, 94)-2-self.chk)[0])
+        self.put(b'X' if self.screen else b'F', self.encode(os.fsencode(os.path.basename(self.path)), min(self.spsiz, 94)-2-self.chk)[0])
         self.state = "sfile"
         return
     def sendattributes(self):
