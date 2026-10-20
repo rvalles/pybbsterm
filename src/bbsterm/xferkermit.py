@@ -2,6 +2,7 @@ import io
 import os
 import time
 import glob
+import shutil
 import hashlib
 from .crc import Crc
 from .xferxmodem import safename, freename
@@ -49,6 +50,7 @@ def sendinit(buf):
     return None
 def errorpacket(text):
     return packet(b'E', 0, text.encode())+b'\r'
+SERVERHELP = "\r\n".join(["pybbsterm-xfer, serving as a Kermit server:", "  GET, REGET    files from the current directory; * and ? match several", "  SEND, RESEND  files into the current directory", "  REMOTE DIR    list files", "  REMOTE CD     change directory, within the served one", "  REMOTE SPACE  free space", "  REMOTE HELP   this text", "  FINISH, BYE   stop the server", ""]).encode()
 class XferKermit(object):
     maxl = 94 #the longest short packet we take
     maxlx = 9000 #our long-packet limit, under C-Kermit 9.0's 9024 edge
@@ -60,9 +62,9 @@ class XferKermit(object):
         if (not "action" in kwargs) or (not "endpoint" in kwargs):
             raise ValueError()
         self.action = kwargs["action"]
-        if not self.action in ["send", "receive"]:
+        if not self.action in ["send", "receive", "serve"]:
             raise ValueError()
-        required = ("paths",) if self.action == "send" else ("directory", "stamp", "source")
+        required = {"send": ("paths",), "receive": ("directory", "stamp", "source"), "serve": ("directory",)}[self.action]
         if not all(key in kwargs for key in required):
             raise ValueError()
         self.endpoint = kwargs["endpoint"]
@@ -87,8 +89,10 @@ class XferKermit(object):
         self.setparams()
         if self.action == "send":
             self.setupsend(kwargs["paths"], kwargs.get("text"))
-        else:
+        elif self.action == "receive":
             self.setupreceive(kwargs["directory"], kwargs["stamp"], kwargs["source"], kwargs.get("name"), kwargs.get("flat", False))
+        else:
+            self.setupserve(kwargs["directory"], kwargs.get("cwd", kwargs["directory"]))
         return
     def setparams(self):
         #the protocol manual's defaults, in force until the Send-Init exchange
@@ -309,10 +313,12 @@ class XferKermit(object):
     def received(self, seq, ptype, data):
         self.lastrecv = time.monotonic()
         if ptype == b'E':
-            self.finish(f"Error from {'receiver' if self.action == 'send' else 'sender'}: {self.decode(data).decode('ascii', 'replace')}")
+            self.finish(f"Error from {dict(send='receiver', receive='sender', serve='client')[self.action]}: {self.decode(data).decode('ascii', 'replace')}")
             return
         if self.action == "receive":
             self.receivepacket(seq, ptype, data)
+        elif self.action == "serve":
+            self.servepacket(seq, ptype, data)
         else:
             self.sendpacket(seq, ptype, data)
         return
@@ -596,6 +602,8 @@ class XferKermit(object):
     def tick(self):
         if self.done:
             return True
+        if self.action == "serve": #command wait never times out, and sends no NAKs: clients resend their commands
+            return False
         if self.action == "send":
             return self.sendtick()
         now = time.monotonic()
@@ -860,3 +868,75 @@ class XferKermit(object):
         if not self.done and self.state == "sdata":
             self.fill()
         return self.done
+    def setupserve(self, directory, cwd):
+        #a server's command wait: short replies here, anything longer handed over to a fresh send or receive
+        (self.root, self.cwd) = (os.path.realpath(directory), os.path.realpath(cwd))
+        self.state = "idle"
+        self.status = "Waiting for a command"
+        self.expected = 0
+        self.file = None
+        return
+    def servepacket(self, seq, ptype, data):
+        if seq != 0 or ptype in (b'Y', b'N'): #the last transaction's stragglers
+            return
+        if ptype == b'I': #parameters for what follows: the client encodes its next command with the prefixes agreed here
+            (chkt, kind, rept, qbin) = self.takeparams(data, False)
+            self.ack(0, self.myparams(chkt if chkt in (49, 50, 51) else 49, self.rept, self.ebq))
+            return
+        if ptype == b'S': #the client sends: the receive that takes over gets this very packet
+            self.inbuf[:0] = packet(b'S', seq, data, 3 if self.force3 else 1)
+            self.handoff = "receive"
+        elif ptype in (b'R', b'J'):
+            paths = self.matches(os.fsdecode(self.decode(data)), lambda p: os.path.isfile(p) and os.access(p, os.R_OK))
+            if not paths:
+                self.cancel("File not found")
+                return
+            self.handoff = dict(paths=paths, forceprotocol="kermit-resend" if ptype == b'J' else "kermit")
+        elif ptype == b'G':
+            text = self.decode(data)
+            (command, name) = (text[:1], os.fsdecode(text[2:2+max(unchar(text[1]), 0)]) if len(text) > 1 else "")
+            if command in (b'F', b'L'):
+                self.ack(0)
+                self.handoff = "finish"
+                self.finish(("FINISH" if command == b'F' else "BYE")+" from the client")
+                return
+            if command == b'C':
+                path = os.path.join(self.root if name.startswith("/") else self.cwd, name.lstrip("/")) if name else self.root
+                if os.path.splitdrive(name)[0] or not os.path.isdir(path) or not self.inside(path): #isdir first: realpath raises on a NUL
+                    self.cancel("No such directory")
+                    return
+                self.cwd = os.path.realpath(path)
+                self.ack(0, self.encode(self.shown(self.cwd).encode(), self.budget())[0])
+                return
+            if command == b'U':
+                self.ack(0, self.encode(f"{shutil.disk_usage(self.cwd).free//1024} K bytes free".encode(), self.budget())[0])
+                return
+            if command == b'D':
+                listed = self.matches(name, os.path.isdir) if name and not any(c in name for c in "*?") else [self.cwd] if not name else [] #a directory: its contents
+                found = self.matches(os.path.join(name, "*") if listed else name, os.path.exists)
+                if not found and not listed:
+                    self.cancel("File not found")
+                    return
+                lines = [f"Directory of {self.shown(listed[0] if listed else self.cwd)}"]+[f"{'' if os.path.isdir(p) else os.path.getsize(p):>12}  {time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(os.path.getmtime(p)))}  {os.path.basename(p)}{'/' if os.path.isdir(p) else ''}" for p in found]
+                self.handoff = dict(paths=[], text=("Directory", b"".join(os.fsencode(line)+b"\r\n" for line in lines)))
+            elif command == b'H':
+                self.handoff = dict(paths=[], text=("Help", SERVERHELP))
+            else:
+                self.cancel("Unimplemented server command")
+                return
+        else:
+            self.cancel("Unimplemented server command")
+            return
+        self.finish("Complete") #exactly that, so scan keeps what follows for the transaction taking over
+        return
+    def matches(self, name, keep):
+        #what name matches, wildcards and all: from the current directory, or from the root after a leading slash, and never outside the root
+        if os.path.splitdrive(name)[0]: #a drive or UNC prefix would replace the base in join
+            return []
+        base = self.root if name.startswith("/") else self.cwd
+        return sorted(p for p in glob.glob(os.path.join(glob.escape(base), name.lstrip("/").replace("[", "[[]"))) if keep(p) and self.inside(p))
+    def inside(self, path):
+        return os.path.commonpath([self.root, os.path.realpath(path)]) == self.root
+    def shown(self, path):
+        relative = os.path.relpath(path, self.root)
+        return "/" if relative == "." else "/"+relative.replace(os.sep, "/")
