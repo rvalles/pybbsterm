@@ -2,14 +2,35 @@ import os
 import sys
 import argparse
 from . import bbsdb
-def parsetcp(spec):
+def parsetcp(spec, port=23):
     param = spec.split(':')
     if len(param) > 2:
         print("Malformed hostname.")
         sys.exit(2)
     if len(param) > 1:
         return (param[0], int(param[1]))
-    return (param[0], 23)
+    return (param[0], port)
+def parsessh(spec):
+    (user, at, hostport) = spec.rpartition('@')
+    if not user: #rather than this machine's account name, sent to every board before its host key is checked
+        print("SSH: give the user name, as user@host[:port].")
+        sys.exit(2)
+    return (user,)+parsetcp(hostport, 22)
+def sshline(host, port, user, password, auth, interactive):
+    if auth not in ("auto", "none", "password"):
+        print(f"SSH authentication {auth!r} is not one of auto, none or password.")
+        sys.exit(2)
+    if auth == "password" and password is None:
+        print("SSH password authentication needs a stored password: --save NAME --password")
+        sys.exit(2)
+    from .endpointssh import EndpointSSH
+    return EndpointSSH(host=host, port=port, user=user, password=password, auth=auth, interactive=interactive)
+def entryssh(entry, auth, interactive):
+    #an ssh directory entry's line; auth from the command line overrides the entry's
+    if not entry.get("login"):
+        print(f"Entry {entry['name']!r} has no login, which SSH needs: --save {bbsdb.key(entry['name'])} --login NAME")
+        sys.exit(2)
+    return sshline(entry["address"], entry.get("port", 22), entry["login"], entry.get("password"), auth or entry.get("sshauth", "auto"), interactive)
 def parseserial(spec):
     param = spec.split(',')
     if len(param) > 2:
@@ -45,6 +66,8 @@ def main():
     parser.add_argument('--password', dest='password', action='store_true', help="prompt for the password of the entry being saved")
     parser.add_argument('-s', '--serial', dest='serial', action='store', metavar='dev[,rate]', help="attach to a serial port, or a pyserial URL such as rfc2217://host:port")
     parser.add_argument('-t', '--tcp', dest='tcp', action='store', metavar='host[:port]', help="make a TCP connection")
+    parser.add_argument('--ssh', dest='ssh', action='store', metavar='user@host[:port]', help="connect over SSH, through libssh")
+    parser.add_argument('--ssh-auth', dest='sshauth', choices=('auto', 'none', 'password'), help="auto: the user name alone, then the stored password; none: the name alone; password: the stored password only")
     parser.add_argument('-r', '--replay', dest='replay', action='store', metavar='logfile', help="replay a capture log")
     parser.add_argument('--scheme', dest='colorscheme', action='store', metavar='colorscheme', help="pick a color scheme")
     parser.add_argument('--font', dest='font', action='store', metavar='font[,size]', help="request font by name and size ")
@@ -74,7 +97,7 @@ def main():
             print(f"No directory entries. Expected database at {bbsdb.path()}")
             sys.exit(0)
         for entry in entries:
-            if entry["type"] in ("tcp", "serial"):
+            if entry["type"] in ("tcp", "serial", "ssh"):
                 kind = entry["type"]
             else:
                 kind = entry["type"]+"!" #no transport for it, needs hand editing
@@ -86,6 +109,8 @@ def main():
                 creds = "[login]"
             if "extensions" in entry:
                 creds = f"{creds} ext:{extensionslabel(entry['extensions'])}".lstrip()
+            if "sshauth" in entry:
+                creds = f"{creds} auth:{entry['sshauth']}".lstrip()
             print(f"{bbsdb.key(entry['name'])}  {kind:<7} {bbsdb.describe(entry):<28} {entry['name']:<24} {creds}".rstrip())
         sys.exit(0)
     if args.save:
@@ -104,6 +129,17 @@ def main():
         if args.serial:
             (entry["address"], entry["port"]) = parseserial(args.serial)
             entry["type"] = "serial"
+        if args.ssh:
+            (entry["login"], entry["address"], entry["port"]) = parsessh(args.ssh)
+            entry["type"] = "ssh"
+        if args.sshauth:
+            if entry["type"] != "ssh":
+                print(f"--ssh-auth applies to ssh entries; {entry['name']!r} is {entry['type']}.")
+                sys.exit(2)
+            if args.sshauth == "auto":
+                entry.pop("sshauth", None)
+            else:
+                entry["sshauth"] = args.sshauth
         if args.login:
             entry["login"] = args.login
         if args.password:
@@ -121,7 +157,7 @@ def main():
         ext = f" ext:{extensionslabel(entry['extensions'])}" if "extensions" in entry else ""
         print(f"Saved {entry['name']!r} [{bbsdb.key(entry['name'])}] {entry['type']} {bbsdb.describe(entry)}{ext} to {bbsdb.path()}")
         sys.exit(0)
-    endpoints = {'serial', 'tcp', 'replay', 'bbs'}.intersection({k: v for k, v in vars(args).items() if v is not None})
+    endpoints = {'serial', 'tcp', 'ssh', 'replay', 'bbs'}.intersection({k: v for k, v in vars(args).items() if v is not None})
     if len(endpoints) != 1:
         parser.print_usage()
         sys.exit(2)
@@ -137,10 +173,14 @@ def main():
         elif bbsentry["type"] == "serial":
             from .endpointserial import EndpointSerial
             endpoint = EndpointSerial(device=bbsentry["address"], rate=bbsentry.get("port", 115200))
+        elif bbsentry["type"] == "ssh":
+            endpoint = entryssh(bbsentry, args.sshauth, True)
         else:
             print(f"Entry {bbsentry['name']!r} uses transport {bbsentry['type']!r}, which pybbsterm cannot speak.")
-            print(f"Edit {bbsdb.path()} and give it type tcp or serial, or: --save {bbsdb.key(bbsentry['name'])} -t host:port")
+            print(f"Edit {bbsdb.path()} and give it type tcp, serial or ssh, or: --save {bbsdb.key(bbsentry['name'])} -t host:port")
             sys.exit(2)
+    if args.sshauth and not args.ssh and not (bbsentry and bbsentry["type"] == "ssh"):
+        parser.error("--ssh-auth applies to SSH connections")
     if args.serial:
         (serialdev, serialrate) = parseserial(args.serial)
         from .endpointserial import EndpointSerial
@@ -149,6 +189,9 @@ def main():
         (host, port) = parsetcp(args.tcp)
         from .endpointtcp import EndpointTCP
         endpoint = EndpointTCP(host=host, port=port)
+    if args.ssh:
+        (user, host, port) = parsessh(args.ssh)
+        endpoint = sshline(host, port, user, None, args.sshauth or "auto", True)
     if args.replay:
         from .endpointreplay import EndpointReplay
         endpoint = EndpointReplay(path=args.replay)

@@ -1330,7 +1330,7 @@ class Term(object):
             label = self.bbsentry["name"]
         else:
             (kind, rest) = self.endpoint.describe().split(":", 1)
-            label = rest.rsplit(":", 1)[0] if kind == "tcp" else os.path.basename(rest.split("@")[0])
+            label = rest.rsplit(":", 1)[0].rpartition("@")[2] if kind in ("tcp", "ssh") else os.path.basename(rest.split("@")[0])
         return "".join(c if c.isalnum() or c in "._-" else "_" for c in label)[:40] or "bbs"
     def logtransfer(self, record):
         self.writetransferlog(xferlog.filefields(record, self.transferpeer, self.bbsentry["name"] if self.bbsentry else None))
