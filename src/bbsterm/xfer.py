@@ -10,7 +10,7 @@ import tempfile
 import threading
 import contextlib
 from . import bbsdb, xferlog
-from .cli import parsetcp, parseserial
+from .cli import parsetcp, parseserial, parsessh, sshline, entryssh
 from .xferxmodem import XferXmodem, safename
 from .xferkermit import XferKermit
 from .endpointstdio import EndpointStdio
@@ -122,9 +122,11 @@ def main():
         line.add_argument('-b', '--bbs', metavar='hash|name', help="connect using a stored directory entry")
         line.add_argument('-s', '--serial', metavar='dev[,rate]', help="use a serial port, or a pyserial URL such as rfc2217://host:port")
         line.add_argument('-t', '--tcp', metavar='host[:port]', help="make a TCP connection")
+        line.add_argument('--ssh', metavar='user@host[:port]', help="connect over SSH, to a host whose key pybbsterm has accepted")
         line.add_argument('--stdio', action='store_true', help="talk the protocol on stdin and stdout, as a BBS or another terminal runs an external protocol")
         if protocols:
             command.add_argument('-p', '--protocol', choices=protocols, default=default, help=f"default: {default}")
+        command.add_argument('--ssh-auth', dest='sshauth', choices=('auto', 'none', 'password'), help="auto: the user name alone, then the stored password; none: the name alone; password: the stored password only")
         command.add_argument('-q', '--quiet', action='store_true', help="no progress or messages, errors only")
         command.add_argument('-v', '--verbose', action='store_true', help="also show the protocols' own diagnostics")
     commands["send"].add_argument('--name', help="the name to send stdin's data under, stdin by default")
@@ -167,7 +169,7 @@ def main():
         if not tostdout and args.dest is not None and not os.path.isdir(args.dest):
             command.error(f"not a directory: {args.dest}")
     with contextlib.redirect_stdout(sys.stderr): #these print their own errors, and stdout may be the line
-        (bbsname, host, port, device, rate) = (None, None, None, None, None)
+        (bbsname, host, port, device, rate, ssh) = (None, None, None, None, None, None)
         if args.bbs:
             entry = bbsdb.find(bbsdb.load(), args.bbs)
             if not entry:
@@ -176,6 +178,8 @@ def main():
                 (host, port) = (entry["address"], entry.get("port", 23))
             elif entry["type"] == "serial":
                 (device, rate) = (entry["address"], entry.get("port", 115200))
+            elif entry["type"] == "ssh":
+                (host, ssh) = (entry["address"], entryssh(entry, args.sshauth, False))
             else:
                 command.error(f"entry {entry['name']!r} uses transport {entry['type']!r}, which pybbsterm cannot speak")
             bbsname = entry["name"]
@@ -183,6 +187,11 @@ def main():
             (host, port) = parsetcp(args.tcp)
         if args.serial:
             (device, rate) = parseserial(args.serial)
+        if args.ssh:
+            (user, host, port) = parsessh(args.ssh)
+            ssh = sshline(host, port, user, None, args.sshauth or "auto", False)
+        if args.sshauth and not ssh:
+            command.error("--ssh-auth applies to SSH connections")
     spooldir = None
     if args.action == "send" and "-" in files: #spooled, so the protocols get a size, and the name rides on the file's
         spooldir = tempfile.mkdtemp(prefix="pybbsterm-xfer.")
@@ -193,6 +202,8 @@ def main():
         files = [spooled if f == "-" else f for f in files]
     if args.stdio:
         line = EndpointStdio()
+    elif ssh:
+        line = ssh
     elif host:
         line = EndpointTCP(host=host, port=port)
     else:
