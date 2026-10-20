@@ -69,8 +69,9 @@ class Report(object):
         self.shown = len(text)
         return
 def drive(x, inbox, stop, report):
-    #what Term's loop does for a transfer: received bytes in, a tick every 250 ms whether bytes come or not
+    #what Term's loop does for a transfer: received bytes in, a tick every 250 ms whether bytes come or not; True if the line closed
     due = time.monotonic()
+    closed = False
     while not x.done:
         try:
             data = inbox.get(timeout=max(0, due-time.monotonic()))
@@ -80,6 +81,7 @@ def drive(x, inbox, stop, report):
             x.cancel(stop[0])
             break
         if data is None:
+            closed = True
             x.cancel("Connection closed")
         elif data:
             x.processrecv(data)
@@ -87,19 +89,42 @@ def drive(x, inbox, stop, report):
             x.tick()
             report.progress(x)
             due = time.monotonic()+0.25
-    return
+    return closed
+def serve(line, inbox, stop, report, root, stamp, source, logger):
+    #Kermit server: command wait, then each command's transaction on a fresh XferKermit, back to command wait whatever its outcome
+    (cwd, leftover) = (root, b'')
+    while True:
+        x = XferKermit(action="serve", endpoint=line, directory=root, cwd=cwd)
+        x.processrecv(leftover)
+        if drive(x, inbox, stop, report) or stop or x.handoff == "finish":
+            return x
+        (cwd, leftover) = (x.cwd, x.leftover)
+        if x.handoff is None: #refused with an E, or the client's own E
+            report.say(x.status)
+            continue
+        if x.handoff == "receive":
+            x = XferKermit(action="receive", endpoint=line, forceprotocol="kermit", directory=cwd, stamp=stamp, source=source, flat=True, logger=logger)
+        else:
+            x = XferKermit(action="send", endpoint=line, logger=None if "text" in x.handoff else logger, **x.handoff)
+        x.processrecv(leftover)
+        if drive(x, inbox, stop, report) or stop:
+            return x
+        if x.logger is None and x.status != "Complete": #a text reply has no log line to report its failure
+            report.say(x.status)
+        leftover = x.leftover
 def main():
     parser = argparse.ArgumentParser(prog="pybbsterm-xfer", description="Send or receive files with pybbsterm's XMODEM, YMODEM and Kermit, without the terminal.")
     actions = parser.add_subparsers(dest="action", required=True)
     commands = {}
-    for (action, protocols, default) in (("send", sendprotocols, "ymodem-fallback"), ("receive", receiveprotocols, "auto")):
-        command = commands[action] = actions.add_parser(action, help=f"{action} files")
+    for (action, protocols, default, purpose) in (("send", sendprotocols, "ymodem-fallback", "send files"), ("receive", receiveprotocols, "auto", "receive files"), ("server", None, None, "serve a directory to a Kermit client until it says FINISH or BYE")):
+        command = commands[action] = actions.add_parser(action, help=purpose)
         line = command.add_mutually_exclusive_group(required=True)
         line.add_argument('-b', '--bbs', metavar='hash|name', help="connect using a stored directory entry")
         line.add_argument('-s', '--serial', metavar='dev[,rate]', help="use a serial port, or a pyserial URL such as rfc2217://host:port")
         line.add_argument('-t', '--tcp', metavar='host[:port]', help="make a TCP connection")
         line.add_argument('--stdio', action='store_true', help="talk the protocol on stdin and stdout, as a BBS or another terminal runs an external protocol")
-        command.add_argument('-p', '--protocol', choices=protocols, default=default, help=f"default: {default}")
+        if protocols:
+            command.add_argument('-p', '--protocol', choices=protocols, default=default, help=f"default: {default}")
         command.add_argument('-q', '--quiet', action='store_true', help="no progress or messages, errors only")
         command.add_argument('-v', '--verbose', action='store_true', help="also show the protocols' own diagnostics")
     commands["send"].add_argument('--name', help="the name to send stdin's data under, stdin by default")
@@ -107,6 +132,7 @@ def main():
     commands["receive"].add_argument('--name', help="the name for an XMODEM file, which carries none")
     commands["receive"].add_argument('--remote', metavar='NAME', help="the file to ask a Kermit server for, with -p kermit-get or kermit-reget")
     commands["receive"].add_argument('dest', nargs='?', metavar='DEST', help="the directory to receive into, the current one by default; - for stdout, which is also used when stdout is a pipe")
+    commands["server"].add_argument('dir', nargs='?', metavar='DIR', help="the directory to serve, the current one by default; GET reads from it, SEND writes into it")
     args = parser.parse_args()
     command = commands[args.action]
     tostdout = False
@@ -125,6 +151,9 @@ def main():
         missing = [f for f in files if f != "-" and not os.path.isfile(f)]
         if missing:
             command.error(f"not a file: {', '.join(missing)}")
+    elif args.action == "server":
+        if args.dir is not None and not os.path.isdir(args.dir):
+            command.error(f"not a directory: {args.dir}")
     else:
         if (args.remote is None) == (args.protocol in ("kermit-get", "kermit-reget")):
             command.error("--remote goes with -p kermit-get or kermit-reget, which need it")
@@ -220,19 +249,22 @@ def main():
             report.say(f"pybbsterm-xfer: cannot open {host or device or 'stdio'}: {e}", True)
             return 1
         with contextlib.redirect_stdout(sink): #the protocols print diagnostics, which must not reach a stdout carrying the line or the data
-            if args.action == "send":
-                cls = XferKermit if args.protocol.startswith("kermit") else XferXmodem
-                x = cls(action="send", paths=files, endpoint=line, forceprotocol=sendprotocols[args.protocol], logger=logger)
-            elif args.protocol.startswith("kermit"):
-                x = XferKermit(action="receive", endpoint=line, forceprotocol=receiveprotocols[args.protocol], directory=directory, stamp=stamp, source=source, name=args.remote, flat=True, logger=logger)
+            if args.action == "server":
+                x = serve(line, inbox, stop, report, os.path.realpath(args.dir or os.getcwd()), stamp, source, logger)
             else:
-                x = XferXmodem(action="receive", endpoint=line, forceprotocol=receiveprotocols[args.protocol], directory=directory, stamp=stamp, source=source, name=args.name, flat=True, logger=logger)
-            drive(x, inbox, stop, report)
-            if x.action == "receive" and x.handoff == "kermit" and not stop: #auto found a Kermit sender: carry on from its Send-Init, as Term does
-                leftover = x.leftover
-                x = XferKermit(action="receive", endpoint=line, directory=directory, stamp=stamp, source=source, flat=True, logger=logger)
-                x.processrecv(leftover)
+                if args.action == "send":
+                    cls = XferKermit if args.protocol.startswith("kermit") else XferXmodem
+                    x = cls(action="send", paths=files, endpoint=line, forceprotocol=sendprotocols[args.protocol], logger=logger)
+                elif args.protocol.startswith("kermit"):
+                    x = XferKermit(action="receive", endpoint=line, forceprotocol=receiveprotocols[args.protocol], directory=directory, stamp=stamp, source=source, name=args.remote, flat=True, logger=logger)
+                else:
+                    x = XferXmodem(action="receive", endpoint=line, forceprotocol=receiveprotocols[args.protocol], directory=directory, stamp=stamp, source=source, name=args.name, flat=True, logger=logger)
                 drive(x, inbox, stop, report)
+                if x.action == "receive" and x.handoff == "kermit" and not stop: #auto found a Kermit sender: carry on from its Send-Init, as Term does
+                    leftover = x.leftover
+                    x = XferKermit(action="receive", endpoint=line, directory=directory, stamp=stamp, source=source, flat=True, logger=logger)
+                    x.processrecv(leftover)
+                    drive(x, inbox, stop, report)
     finally:
         report.clear()
         line.close(drain=True)
@@ -242,7 +274,12 @@ def main():
             shutil.rmtree(directory)
         if spooldir:
             shutil.rmtree(spooldir)
-    ok = bool(records) and all(record["status"] == "Complete" for record in records) and not stop
+    if args.action == "server":
+        ok = x.action == "serve" and x.handoff == "finish" and not stop
+        if ok:
+            report.say(x.status)
+    else:
+        ok = bool(records) and all(record["status"] == "Complete" for record in records) and not stop
     if not ok:
         report.say(f"pybbsterm-xfer: {stop[0] if stop else x.status}", True)
     if stop and stop[0] in ("Cancelled by user", "Terminated"):
