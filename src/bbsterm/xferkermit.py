@@ -11,6 +11,10 @@ PRINTABLE = range(0x20, 0x7f)
 PREFIXABLE = (*range(33, 63), *range(96, 127)) #the characters a prefix may be
 COMMANDS = (b'I', b'S', b'R', b'J', b'G', b'C', b'K') #what a client opens a transaction with, always packet 0 with a type 1 check
 crc16 = Crc(model="CRC-16/KERMIT")
+#the control bytes each prefixing level prefixes, as C-Kermit's SET PREFIXING; every level prefixes NUL, SOH, LF, CR, XON and XOFF, with or without the 8th bit, and 255
+ALL = frozenset((*range(32), 127, *range(128, 160), 255))
+MINIMAL = frozenset((0, 1, 10, 13, 17, 19, 128, 129, 138, 141, 145, 147, 255))
+PREFIXED = {"all": ALL, "cautious": MINIMAL | {3, 14, 15, 16, 27, 28, 29, 30, 127, 131}, "minimal": MINIMAL}
 def tochar(x):
     return x+32
 def unchar(c):
@@ -93,6 +97,7 @@ class XferKermit(object):
         self.endpoint = kwargs["endpoint"]
         self.forceprotocol = kwargs.get("forceprotocol") #send: kermit, kermit-stream or kermit-resend; receive: None (auto), kermit, kermit-get or kermit-reget
         self.logger = kwargs.get("logger") #called with one dict per file, for the transfer log
+        self.prefixing = kwargs.get("prefixing", "all") #which control bytes our data packets prefix
         self.errors = 0
         self.leftover = b''
         self.done = False
@@ -235,7 +240,7 @@ class XferKermit(object):
             if self.ebq and c & 128:
                 piece.append(self.ebq)
                 c = a
-            if a < 32 or a == 127:
+            if c in PREFIXED[self.prefixing]:
                 piece += bytes([35, c ^ 64])
             elif a == 35 or a == self.ebq or a == self.rept:
                 piece += bytes([35, c])
@@ -461,6 +466,8 @@ class XferKermit(object):
             parts.append("8th-bit prefixing")
         if self.rept:
             parts.append("repeat counts")
+        if self.prefixing != "all":
+            parts.append(f"{self.prefixing} prefixing")
         return ", ".join(parts)
     def negotiated(self, data, what):
         #what the peer offered and what was agreed
