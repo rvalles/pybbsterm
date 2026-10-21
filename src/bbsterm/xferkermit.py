@@ -58,25 +58,25 @@ def errorpacket(text):
 def control(c):
     return f"^{chr(c ^ 64)}" if c < 32 or c == 127 else chr(c)
 def initfields(data):
-    #a Send-Init's fields as the peer sent them, those it left out not shown
+    #a Send-Init's fields as the peer sent them, (name, value) pairs, those it left out not shown
     out = []
     for (i, name) in enumerate(["MAXL", "TIME", "NPAD", "PADC", "EOL", "QCTL", "QBIN", "CHKT", "REPT"][:len(data)]):
         c = data[i]
-        out.append(f"{name}={unchar(c) if i < 3 else control(c ^ 64) if i == 3 else control(unchar(c)) if i == 4 else 'none' if c == 32 else chr(c)}")
+        out.append((name, f"{unchar(c) if i < 3 else control(c ^ 64) if i == 3 else control(unchar(c)) if i == 4 else 'none' if c == 32 else chr(c)}"))
     if len(data) > 9:
         c = 9
         while unchar(data[c]) & 1 and c+1 < len(data): #continuation bytes carry nothing we know
             c += 1
         caps = unchar(data[9])
-        out.append("CAPAS="+("+".join(name for (bit, name) in ((2, "long"), (4, "windows"), (8, "attributes"), (16, "resend")) if caps & bit) or "none"))
+        out.append(("CAPAS", "+".join(name for (bit, name) in ((2, "long"), (4, "windows"), (8, "attributes"), (16, "resend")) if caps & bit) or "none"))
         rest = data[c+1:]
         if rest:
-            out.append(f"WINDO={unchar(rest[0])}")
+            out.append(("WINDO", str(unchar(rest[0]))))
         if len(rest) > 2:
-            out.append(f"MAXLX={unchar(rest[1])*95+unchar(rest[2])}")
+            out.append(("MAXLX", str(unchar(rest[1])*95+unchar(rest[2]))))
         if len(rest) > 7 and unchar(rest[7]) & 32: #WHATAMI, valid
-            out.append("WHATAMI="+"+".join(name for (bit, name) in ((1, "server"), (2, "binary"), (4, "converted-names"), (8, "streaming"), (16, "clear-channel")) if unchar(rest[7]) & bit))
-    return " ".join(out)
+            out.append(("WHATAMI", "+".join(name for (bit, name) in ((1, "server"), (2, "binary"), (4, "converted-names"), (8, "streaming"), (16, "clear-channel")) if unchar(rest[7]) & bit)))
+    return out
 SERVERHELP = "\r\n".join(["pybbsterm-xfer, serving as a Kermit server:", "  GET, REGET    files from the current directory; * and ? match several", "  SEND, RESEND  files into the current directory", "  REMOTE DIR    list files", "  REMOTE CD     change directory, within the served one", "  REMOTE SPACE  free space", "  REMOTE HELP   this text", "  FINISH, BYE   stop the server", ""]).encode()
 class XferKermit(object):
     maxl = 94 #the longest short packet we take
@@ -99,6 +99,7 @@ class XferKermit(object):
         self.logger = kwargs.get("logger") #called with one dict per file, for the transfer log
         self.prefixing = kwargs.get("prefixing", "all") #which control bytes our data packets prefix
         self.errors = 0
+        self.faults = dict(damaged=0, timeouts=0, naks=0, resent=0) #what the errors were: packets arriving damaged, timeouts, NAKs sent or received, packets we sent again
         self.leftover = b''
         self.done = False
         self.starttime = None #set once the Send-Init exchange is over, to keep rate honest
@@ -110,6 +111,9 @@ class XferKermit(object):
         self.handoff = None
         self.filecount = None #Kermit announces no batch total
         self.notes = [] #lines on how the Send-Init exchange went, for the frontend to show
+        self.peerinit = None #the peer's Send-Init or its ACK, as initfields gives it, for the log
+        self.fileclock = None #when the current file's own exchange began, for its rate
+        self.longest = 0 #the current file's longest data field, in characters on the line
         self.fileindex = 0
         self.size = None
         self.acked = 0
@@ -334,6 +338,7 @@ class XferKermit(object):
         return
     def badpacket(self, skip=1):
         self.discard(skip)
+        self.faults["damaged"] += 1
         if self.action == "receive" and self.state != "rinit" and not self.streaming:
             self.nak(self.wanted())
             return
@@ -345,6 +350,8 @@ class XferKermit(object):
         return
     def received(self, seq, ptype, data):
         self.lastrecv = time.monotonic()
+        if ptype == b'D':
+            self.longest = max(self.longest, len(data))
         if ptype == b'E':
             self.finish(f"Error from {dict(send='receiver', receive='sender', serve='client')[self.action]}: {self.decode(data).decode('ascii', 'replace')}")
             return
@@ -474,7 +481,8 @@ class XferKermit(object):
         parts = ["long packets" if self.longpackets else "short packets"] if self.action == "receive" else [f"packets up to {self.spsiz}"]
         parts += [{1: "6-bit checksum", 2: "12-bit checksum", 3: "CRC-16"}[self.chk], f"window {self.window}"]
         parts += [label for (on, label) in ((self.rept, f"repeat counts with {chr(self.rept or 32)}"), (self.ebq, f"8th-bit prefixing with {chr(self.ebq or 32)}"), (self.attributes, "attributes"), (self.resendok, "RESEND"), (self.streaming, "streaming")) if on]
-        self.notes += [f"Kermit peer's {what}: {initfields(data)}", f"Kermit agreed: {', '.join(parts)}"]
+        self.peerinit = initfields(data)
+        self.notes += [f"Kermit peer's {what}: {' '.join(f'{name}={value}' for (name, value) in self.peerinit)}", f"Kermit agreed: {', '.join(parts)}"]
         return
     def receivefile(self, data):
         remote = self.decode(data)
@@ -591,6 +599,7 @@ class XferKermit(object):
             return False
         (self.remote, self.final, self.part, self.path, self.destination) = (remote, final, final+".part", final, directory)
         (self.filesize, self.filemtime, self.fileacked, self.filestart) = (None, None, 0, time.time())
+        (self.fileclock, self.longest) = (time.monotonic(), 0)
         (self.size, self.acked) = (None, 0)
         (self.text, self.heldcr) = (False, False)
         self.sha = hashlib.sha256()
@@ -638,6 +647,7 @@ class XferKermit(object):
         return
     def nak(self, seq):
         self.errors += 1
+        self.faults["naks"] += 1
         self.retries += 1
         if self.retries > self.retrylimit:
             self.cancel("Too many errors")
@@ -669,6 +679,8 @@ class XferKermit(object):
                 self.sendrequest()
             return self.done
         self.errors += 1
+        self.faults["timeouts"] += 1
+        self.faults["naks"] += 1
         self.retries += 1
         if self.retries > self.retrylimit:
             self.cancel("Sender stopped responding")
@@ -683,8 +695,18 @@ class XferKermit(object):
             (remote, local, sha) = (os.fsencode(os.path.basename(self.path)), self.path, self.sha.hexdigest() if status == "Complete" else None)
         else:
             (remote, local, sha) = (self.remote, self.final if status == "Complete" else self.part, self.sha.hexdigest())
-        self.logger(dict(start=self.filestart, end=time.time(), direction=self.action, protocol=self.protocol, file=self.fileindex+1, files=self.filecount, status=status, remote=remote, local=local, bytes=self.fileacked, announced=self.filesize, sha256=sha, errors=self.errors))
+        self.logger(dict(start=self.filestart, end=time.time(), direction=self.action, protocol=self.protocol, file=self.fileindex+1, files=self.filecount, status=status, remote=remote, local=local, bytes=self.fileacked, announced=self.filesize, sha256=sha, errors=self.errors, details=self.logdetails()))
         return
+    def logdetails(self):
+        #the errors by kind, our settings, the file's own rate, what the Send-Init exchange agreed and what the peer offered, for troubleshooting from the log
+        elapsed = time.monotonic()-self.fileclock if self.fileclock else 0
+        out = {kind: count or None for (kind, count) in self.faults.items()}
+        out.update(mode=self.forceprotocol or "auto", prefixing=self.prefixing if self.action == "send" else None, cps=int(self.fileacked/elapsed) if elapsed > 0 else None)
+        if self.peerinit is not None:
+            agreed = [f"window:{self.window}", "check:"+{1: "sum6", 2: "sum12", 3: "crc16"}[self.chk]]+([f"maxpacket:{self.spsiz}"] if self.action == "send" else [])
+            agreed += [label for (on, label) in ((self.rept, f"repeat:{chr(self.rept or 32)}"), (self.ebq, f"8thbit:{chr(self.ebq or 32)}"), (self.attributes, "attributes"), (self.resendok, "resend"), (self.streaming, "streaming")) if on]
+            out.update(agreed=",".join(agreed), longest=self.longest or None, peerinit=",".join(f"{name}:{value}" for (name, value) in self.peerinit))
+        return out
     def cancel(self, status="Cancelled by user"):
         if not self.done:
             self.endpoint.write(self.frame(b'E', (self.seq if self.action == "send" else self.expected) % 64, self.encode(status.encode(), 90)[0]))
@@ -733,6 +755,8 @@ class XferKermit(object):
         return
     def put(self, ptype, data=b'', kind=None, size=0):
         seq = self.seq % 64
+        if ptype == b'D':
+            self.longest = max(self.longest, len(data))
         buf = self.frame(ptype, seq, data, kind)
         if self.streaming and ptype == b'D': #nothing will acknowledge it: count it now
             self.fileacked = min(self.fileacked+size, self.filesize)
@@ -745,6 +769,7 @@ class XferKermit(object):
     def resendpacket(self, seq):
         entry = self.table[seq]
         self.errors += 1
+        self.faults["resent"] += 1
         entry["retries"] += 1
         if entry["retries"] > max(self.retrylimit, self.window+1):
             if self.state == "sinit":
@@ -768,6 +793,7 @@ class XferKermit(object):
             self.finish("Complete")
             return
         if ptype == b'N':
+            self.faults["naks"] += 1
             if seq in self.table:
                 if self.state != "sdata" or not self.table[seq]["resent"] or time.monotonic()-self.table[seq]["sent"] > 1: #the first NAK resends at once; a receiver with a full window NAKs on every arrival, so later ones resend once a second
                     self.resendpacket(seq)
@@ -828,6 +854,7 @@ class XferKermit(object):
         return
     def sendfile(self):
         self.status = "Sending, "+self.describe()
+        (self.fileclock, self.longest) = (time.monotonic(), 0)
         self.put(b'X' if self.screen else b'F', self.encode(os.fsencode(os.path.basename(self.path)), min(self.spsiz, 94)-2-self.chk)[0])
         self.state = "sfile"
         return
@@ -915,7 +942,9 @@ class XferKermit(object):
         elif self.table:
             oldest = next(iter(self.table))
             entry = self.table[oldest]
-            if now-entry["sent"] > (5 if self.state == "sinit" else self.timeout) or (entry["suspect"] and now-entry["sent"] > max(1, 1.5*self.rtt)): #a suspect packet's own ACK would have come within a round trip and a half
+            late = now-entry["sent"] > (5 if self.state == "sinit" else self.timeout)
+            if late or (entry["suspect"] and now-entry["sent"] > max(1, 1.5*self.rtt)): #a suspect packet's own ACK would have come within a round trip and a half
+                self.faults["timeouts"] += late
                 self.resendpacket(oldest)
         if not self.done and self.state == "sdata":
             self.fill()

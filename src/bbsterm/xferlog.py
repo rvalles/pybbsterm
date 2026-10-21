@@ -19,4 +19,4 @@ def append(text):
     return
 def filefields(record, peer, bbs):
     files = record["files"] or "?"
-    return dict(start=isotime(record["start"]), end=isotime(record["end"]), dir=record["direction"], peer=peer, bbs=bbs, protocol=record["protocol"], file=f"{record['file']}/{files}", status=record["status"], remote=record["remote"], local=os.path.abspath(record["local"]), bytes=record["bytes"], announced=record["announced"], sha256=record["sha256"], errors=record["errors"])
+    return dict(start=isotime(record["start"]), end=isotime(record["end"]), dir=record["direction"], peer=peer, bbs=bbs, protocol=record["protocol"], file=f"{record['file']}/{files}", status=record["status"], remote=record["remote"], local=os.path.abspath(record["local"]), bytes=record["bytes"], announced=record["announced"], sha256=record["sha256"], errors=record["errors"], **record.get("details", {}))

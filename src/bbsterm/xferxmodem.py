@@ -42,6 +42,8 @@ class XferXmodem(object):
         self.leftover = b''
         self.done = False
         self.starttime = None #set once handshaking is over, to keep rate honest
+        self.faults = dict(timeouts=0, naks=0) #what the errors were: timeouts waiting for the sender, NAKs sent or received
+        self.fileclock = None #when the current file's data began, for its rate
         self.endtime = None #set by finish, so a finished transfer's rate stays put
         if self.action == "send":
             self.setupsend(kwargs["paths"])
@@ -168,6 +170,7 @@ class XferXmodem(object):
             print(f'Waitheaderack extraneous recv {recv}.')
             return
         self.errors += 1
+        self.faults["naks"] += 1
         if self.attempts < self.headerattempts:
             self.attempts += 1
             print(f"\nYMODEM header not acknowledged, sending it again (attempt {self.attempts}).")
@@ -195,6 +198,7 @@ class XferXmodem(object):
         print(f"\nReceiver does not speak YMODEM, falling back to {self.protocol}.")
         self.senddata()
     def senddata(self):
+        self.fileclock = time.monotonic()
         self.eots = 0
         self.status = "Sending"
         self.blkno = 1
@@ -245,6 +249,7 @@ class XferXmodem(object):
             if recv == self.go and self.blkno == 1 and self.stale():
                 return
             self.errors += 1
+            self.faults["naks"] += 1
             print(f'\nNAK on block {self.blkno} ({self.blkno%256}).')
             self.sendblock()
             return
@@ -385,6 +390,7 @@ class XferXmodem(object):
                 self.sendrequest()
         else:
             self.errors += 1
+            self.faults["timeouts"] += 1
             self.retries += 1
             if self.retries >= 10:
                 self.cancel("Sender stopped responding")
@@ -397,6 +403,7 @@ class XferXmodem(object):
             elif self.streaming: #a stream that stops cannot be resumed
                 self.cancel("Sender stopped mid-stream")
             else:
+                self.faults["naks"] += 1
                 self.endpoint.write(b'\x15') #NAK
                 self.deadline = now+10
         return self.done
@@ -549,7 +556,7 @@ class XferXmodem(object):
         if self.starttime is None or self.batchsize is None: #without a batch total, progress, rate and ETA are the current file's
             self.starttime = time.monotonic()
         (self.remote, self.final, self.part, self.path, self.destination) = (remote, final, final+".part", final, directory)
-        (self.filesize, self.filemtime, self.fileacked, self.filestart) = (size, mtime, 0, time.time())
+        (self.filesize, self.filemtime, self.fileacked, self.filestart, self.fileclock) = (size, mtime, 0, time.time(), time.monotonic())
         (self.size, self.acked) = (self.batchsize, self.batchdone) if self.batchsize is not None else (size, 0)
         self.sha = hashlib.sha256()
         self.status = "Receiving"
@@ -601,6 +608,7 @@ class XferXmodem(object):
         self.deadline = time.monotonic()+10
     def nak(self):
         self.errors += 1
+        self.faults["naks"] += 1
         self.retries += 1
         if self.retries >= 10:
             self.cancel("Too many errors")
@@ -623,7 +631,13 @@ class XferXmodem(object):
             (remote, local, sha) = (os.fsencode(os.path.basename(self.path)) if self.ymodem else None, self.path, self.sha.hexdigest() if status == "Complete" else None)
         else:
             (remote, local, sha) = (self.remote, self.final if status == "Complete" else self.part, self.sha.hexdigest())
-        self.logger(dict(start=self.filestart, end=time.time(), direction=self.action, protocol=self.protocol, file=self.fileindex+1, files=self.filecount, status=status, remote=remote, local=local, bytes=self.fileacked, announced=self.filesize, sha256=sha, errors=self.errors))
+        self.logger(dict(start=self.filestart, end=time.time(), direction=self.action, protocol=self.protocol, file=self.fileindex+1, files=self.filecount, status=status, remote=remote, local=local, bytes=self.fileacked, announced=self.filesize, sha256=sha, errors=self.errors, details=self.logdetails()))
+    def logdetails(self):
+        #the errors by kind, our choice of protocol and the file's own rate, for troubleshooting from the log
+        elapsed = time.monotonic()-self.fileclock if self.fileclock else 0
+        out = {kind: count or None for (kind, count) in self.faults.items()}
+        out.update(mode=self.forceprotocol or "auto", cps=int(self.fileacked/elapsed) if elapsed > 0 else None)
+        return out
     def cancel(self, status="Cancelled"):
         self.finish(status)
         self.endpoint.write(b'\x18'*8) #CAN; two abort, more survive a corrupted one
