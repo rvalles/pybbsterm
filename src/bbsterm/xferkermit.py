@@ -93,7 +93,7 @@ class XferKermit(object):
         elif self.action == "receive":
             self.setupreceive(kwargs["directory"], kwargs["stamp"], kwargs["source"], kwargs.get("name"), kwargs.get("flat", False))
         else:
-            self.setupserve(kwargs["directory"], kwargs.get("cwd", kwargs["directory"]))
+            self.setupserve(kwargs["directory"], kwargs.get("cwd", kwargs["directory"]), kwargs.get("repeat"))
         return
     def setparams(self):
         #the protocol manual's defaults, in force until the Send-Init exchange
@@ -279,6 +279,8 @@ class XferKermit(object):
             kinds = [1]
         elif ptype in COMMANDS and self.action == "send" and self.state == "sbreak": #a client's next command: our B reached it
             kinds = [1]
+        elif ptype == b'B' and self.action == "serve" and self.repeat: #the last receive's B again, in that transaction's check type
+            kinds = [self.repeat[2]]
         for kind in kinds:
             if body[-kind:] == check(body[:-kind], kind):
                 if ptype == b'S' and kind == 3:
@@ -875,17 +877,22 @@ class XferKermit(object):
         if not self.done and self.state == "sdata":
             self.fill()
         return self.done
-    def setupserve(self, directory, cwd):
+    def setupserve(self, directory, cwd, repeat):
         #a server's command wait: short replies here, anything longer handed over to a fresh send or receive
         (self.root, self.cwd) = (os.path.realpath(directory), os.path.realpath(cwd))
+        self.repeat = repeat #(seq, ACK, check type) of the receive just finished: its ACK to the client's B, sent again if that was lost
         self.state = "idle"
         self.status = "Waiting for a command"
         self.expected = 0
         self.file = None
         return
     def servepacket(self, seq, ptype, data):
+        if ptype == b'B' and self.repeat and seq == self.repeat[0]: #the client sends its B again: our ACK to it was lost
+            self.endpoint.write(self.repeat[1])
+            return
         if seq != 0 or ptype in (b'Y', b'N'): #the last transaction's stragglers
             return
+        self.repeat = None #a command: the last transaction is over for the client too
         if ptype == b'I': #parameters for what follows: the client encodes its next command with the prefixes agreed here
             (chkt, kind, rept, qbin) = self.takeparams(data, False)
             self.ack(0, self.myparams(chkt if chkt in (49, 50, 51) else 49, self.rept, self.ebq))

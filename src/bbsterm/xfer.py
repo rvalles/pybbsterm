@@ -92,13 +92,13 @@ def drive(x, inbox, stop, report):
     return closed
 def serve(line, inbox, stop, report, root, stamp, source, logger):
     #Kermit server: command wait, then each command's transaction on a fresh XferKermit, back to command wait whatever its outcome
-    (cwd, leftover) = (root, b'')
+    (cwd, leftover, repeat) = (root, b'', None)
     while True:
-        x = XferKermit(action="serve", endpoint=line, directory=root, cwd=cwd)
+        x = XferKermit(action="serve", endpoint=line, directory=root, cwd=cwd, repeat=repeat)
         x.processrecv(leftover)
         if drive(x, inbox, stop, report) or stop or x.handoff == "finish":
             return x
-        (cwd, leftover) = (x.cwd, x.leftover)
+        (cwd, leftover, repeat) = (x.cwd, x.leftover, None)
         if x.handoff is None: #refused with an E, or the client's own E
             report.say(x.status)
             continue
@@ -112,6 +112,8 @@ def serve(line, inbox, stop, report, root, stamp, source, logger):
         if x.logger is None and x.status != "Complete": #a text reply has no log line to report its failure
             report.say(x.status)
         leftover = x.leftover
+        if x.action == "receive" and x.status == "Complete": #its ACK to the client's B goes to command wait, in case that ACK is lost
+            repeat = (x.expected % 64, x.lastack, x.chk)
 def main():
     parser = argparse.ArgumentParser(prog="pybbsterm-xfer", description="Send or receive files with pybbsterm's XMODEM, YMODEM and Kermit, without the terminal.")
     actions = parser.add_subparsers(dest="action", required=True)
