@@ -253,20 +253,14 @@ class Term(object):
         self.screen = pygame.display.set_mode((x, y))
         return
     def adjusttofont(self):
-        sizes = {size: (height, width, ppemx, ppemy) for (size, height, width, ppemx, ppemy) in self.font.get_sizes()}
-        print(f"font sizes: {sizes}")
-        if type(self.font.size) is tuple:
-            (size, sizeother) = self.font.size
-        else:
-            size = self.font.size
-        if len(sizes):
-            print(f"chosen font size: {self.font.size}")
-            (self.fonty, self.fontx, ppemx, ppemy) = sizes[size]
+        #a bitmap font's cell is its strike; a scalable one's is its advance by ascender plus descender, which a padded glyph fills from its top, a rounding row below cropped
+        strikes = {size: (height, width) for (size, height, width, ppemx, ppemy) in self.font.get_sizes()}
+        if strikes:
+            (self.fonty, self.fontx) = strikes[self.font.size[0] if type(self.font.size) is tuple else self.font.size]
         else:
             self.font.pad = True
-            print(f"font size: {self.font.size}")
-            (x, y, self.fontx, self.fonty) = self.font.get_rect("#") #FIXME: Ugly fallback.
-            print(f"detected size: {x}, {y}, {self.fontx}, {self.fonty}")
+            self.fontx = round(self.font.get_metrics("#")[0][4])
+            self.fonty = self.font.get_sized_ascender()-self.font.get_sized_descender()
         self.surfacex = self.cols*self.fontx
         self.surfacey = self.rows*self.fonty
         self.setwindowmode(self.surfacex*self.scale, self.surfacey*self.scale)
@@ -731,7 +725,7 @@ class Term(object):
     def drawglyph(self, char):
         (x, y) = (self.getcursorx(), self.getcursory())
         textsurface, textrect = self.font.render(char, fgcolor=self.getfgcolor(), bgcolor=self.getbgcolor())
-        self.surface.blit(textsurface, (x, y))
+        self.surface.blit(textsurface, (x, y), (0, 0, self.fontx, self.fonty))
         #print(char, textsurface, textrect, self.cursorx*self.fontx, self.cursory*self.fonty)
         if self.underline:
             h = max(1, self.fonty//16)
@@ -1085,7 +1079,7 @@ class Term(object):
         return self.overlayrect()[3]//self.fonty-4
     def overlaydrawtext(self, x, y, text, fgcolor, bgcolor):
         textsurface, textrect = self.font.render(text, fgcolor=fgcolor, bgcolor=bgcolor)
-        self.overlaysurface.blit(textsurface, (x, y))
+        self.overlaysurface.blit(textsurface, (x, y), (0, 0, textsurface.get_width(), self.fonty))
         return
     def renderoverlay(self):
         (ox, oy, w, h) = self.overlayrect()
