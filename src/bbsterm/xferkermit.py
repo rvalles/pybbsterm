@@ -9,6 +9,7 @@ from .xferxmodem import safename, freename
 SOH = 1
 PRINTABLE = range(0x20, 0x7f)
 PREFIXABLE = (*range(33, 63), *range(96, 127)) #the characters a prefix may be
+COMMANDS = (b'I', b'S', b'R', b'J', b'G', b'C', b'K') #what a client opens a transaction with, always packet 0 with a type 1 check
 crc16 = Crc(model="CRC-16/KERMIT")
 def tochar(x):
     return x+32
@@ -275,6 +276,8 @@ class XferKermit(object):
         if ptype == b'S':
             kinds = [1, 3]
         elif ptype == b'Y' and self.action == "send" and self.state == "sinit":
+            kinds = [1]
+        elif ptype in COMMANDS and self.action == "send" and self.state == "sbreak": #a client's next command: our B reached it
             kinds = [1]
         for kind in kinds:
             if body[-kind:] == check(body[:-kind], kind):
@@ -716,6 +719,10 @@ class XferKermit(object):
         self.put(b'S', self.myparams(51, 126, None), 1) #propose CRC-16 and tilde repeat counts
         return
     def sendpacket(self, seq, ptype, data):
+        if self.state == "sbreak" and seq == 0 and ptype in COMMANDS: #the client got our B, whose ACK was lost, and sent its next command: hand that on
+            self.inbuf[:0] = packet(ptype, seq, data, 3 if ptype == b'S' and self.force3 else 1)
+            self.finish("Complete")
+            return
         if ptype == b'N':
             if seq in self.table:
                 if self.state != "sdata" or not self.table[seq]["resent"] or time.monotonic()-self.table[seq]["sent"] > 1: #the first NAK resends at once; a receiver with a full window NAKs on every arrival, so later ones resend once a second
