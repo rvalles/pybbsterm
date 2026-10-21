@@ -756,7 +756,7 @@ class XferKermit(object):
             other["retries"] = 0
         if ptype == b'S':
             (chkt, kind, rept, qbin) = self.takeparams(data, True)
-            self.chk = kind
+            self.chk = 3 if chkt == 51 else 1 #only an echo of our CRC-16 proposal agrees to it; any other answer means the 1-character checksum
             self.starttime = time.monotonic()
             if self.resend and not (self.attributes and self.resendok):
                 self.cancel("Receiver cannot resume (no RESEND)")
