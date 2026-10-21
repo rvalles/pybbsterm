@@ -1247,8 +1247,15 @@ class Term(object):
         self.overlayxfer = self.xfer
         self.overlay = "transfer"
         pygame.time.set_timer(self.timerevent, 250)
-        if self.xfer.processrecv(data):
+        done = self.xfer.processrecv(data)
+        self.shownotes()
+        if done:
             self.endtransfer()
+        return
+    def shownotes(self):
+        #Kermit's account of the negotiation goes to the console, with the other transfer messages
+        while getattr(self.xfer, "notes", None):
+            print(self.xfer.notes.pop(0))
         return
     def renderprompt(self, h, cols):
         if self.overlaypurpose == "start":
@@ -1342,7 +1349,9 @@ class Term(object):
                     self.capture.write(event.data)
                 if self.xfer:
                     self.lastglyph = None #transfer bytes never reach processtext
-                    if self.xfer.processrecv(event.data):
+                    done = self.xfer.processrecv(event.data)
+                    self.shownotes()
+                    if done:
                         self.endtransfer()
                 else:
                     self.processoutput(event.data)

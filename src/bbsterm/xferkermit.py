@@ -51,6 +51,28 @@ def sendinit(buf):
     return None
 def errorpacket(text):
     return packet(b'E', 0, text.encode())+b'\r'
+def control(c):
+    return f"^{chr(c ^ 64)}" if c < 32 or c == 127 else chr(c)
+def initfields(data):
+    #a Send-Init's fields as the peer sent them, those it left out not shown
+    out = []
+    for (i, name) in enumerate(["MAXL", "TIME", "NPAD", "PADC", "EOL", "QCTL", "QBIN", "CHKT", "REPT"][:len(data)]):
+        c = data[i]
+        out.append(f"{name}={unchar(c) if i < 3 else control(c ^ 64) if i == 3 else control(unchar(c)) if i == 4 else 'none' if c == 32 else chr(c)}")
+    if len(data) > 9:
+        c = 9
+        while unchar(data[c]) & 1 and c+1 < len(data): #continuation bytes carry nothing we know
+            c += 1
+        caps = unchar(data[9])
+        out.append("CAPAS="+("+".join(name for (bit, name) in ((2, "long"), (4, "windows"), (8, "attributes"), (16, "resend")) if caps & bit) or "none"))
+        rest = data[c+1:]
+        if rest:
+            out.append(f"WINDO={unchar(rest[0])}")
+        if len(rest) > 2:
+            out.append(f"MAXLX={unchar(rest[1])*95+unchar(rest[2])}")
+        if len(rest) > 7 and unchar(rest[7]) & 32: #WHATAMI, valid
+            out.append("WHATAMI="+"+".join(name for (bit, name) in ((1, "server"), (2, "binary"), (4, "converted-names"), (8, "streaming"), (16, "clear-channel")) if unchar(rest[7]) & bit))
+    return " ".join(out)
 SERVERHELP = "\r\n".join(["pybbsterm-xfer, serving as a Kermit server:", "  GET, REGET    files from the current directory; * and ? match several", "  SEND, RESEND  files into the current directory", "  REMOTE DIR    list files", "  REMOTE CD     change directory, within the served one", "  REMOTE SPACE  free space", "  REMOTE HELP   this text", "  FINISH, BYE   stop the server", ""]).encode()
 class XferKermit(object):
     maxl = 94 #the longest short packet we take
@@ -82,6 +104,7 @@ class XferKermit(object):
         self.namedbydefault = False
         self.handoff = None
         self.filecount = None #Kermit announces no batch total
+        self.notes = [] #lines on how the Send-Init exchange went, for the frontend to show
         self.fileindex = 0
         self.size = None
         self.acked = 0
@@ -418,6 +441,7 @@ class XferKermit(object):
         self.endpoint.write(self.lastack)
         self.initacked = time.monotonic()
         self.chk = kind
+        self.negotiated(data, "Send-Init")
         self.starttime = time.monotonic()
         self.expected = 1
         self.state = "rfile"
@@ -433,7 +457,18 @@ class XferKermit(object):
             parts.append(f"window {self.window}")
         parts.append("long packets" if self.longpackets else "short packets")
         parts.append({1: "6-bit checksum", 2: "12-bit checksum", 3: "CRC-16"}[self.chk])
+        if self.ebq: #half of binary data's bytes cost one more character
+            parts.append("8th-bit prefixing")
+        if self.rept:
+            parts.append("repeat counts")
         return ", ".join(parts)
+    def negotiated(self, data, what):
+        #what the peer offered and what was agreed
+        parts = ["long packets" if self.longpackets else "short packets"] if self.action == "receive" else [f"packets up to {self.spsiz}"]
+        parts += [{1: "6-bit checksum", 2: "12-bit checksum", 3: "CRC-16"}[self.chk], f"window {self.window}"]
+        parts += [label for (on, label) in ((self.rept, f"repeat counts with {chr(self.rept or 32)}"), (self.ebq, f"8th-bit prefixing with {chr(self.ebq or 32)}"), (self.attributes, "attributes"), (self.resendok, "RESEND"), (self.streaming, "streaming")) if on]
+        self.notes += [f"Kermit peer's {what}: {initfields(data)}", f"Kermit agreed: {', '.join(parts)}"]
+        return
     def receivefile(self, data):
         remote = self.decode(data)
         if not self.openfile(remote, self.sessiondir, safename(remote)):
@@ -757,6 +792,7 @@ class XferKermit(object):
         if ptype == b'S':
             (chkt, kind, rept, qbin) = self.takeparams(data, True)
             self.chk = 3 if chkt == 51 else 1 #only an echo of our CRC-16 proposal agrees to it; any other answer means the 1-character checksum
+            self.negotiated(data, "Send-Init ACK")
             self.starttime = time.monotonic()
             if self.resend and not (self.attributes and self.resendok):
                 self.cancel("Receiver cannot resume (no RESEND)")

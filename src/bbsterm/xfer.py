@@ -85,6 +85,8 @@ def drive(x, inbox, stop, report):
             x.cancel("Connection closed")
         elif data:
             x.processrecv(data)
+        while getattr(x, "notes", None): #Kermit's account of the negotiation
+            report.say(x.notes.pop(0))
         if time.monotonic() >= due and not x.done:
             x.tick()
             report.progress(x)
