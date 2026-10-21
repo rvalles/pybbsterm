@@ -70,8 +70,7 @@ def main():
     parser.add_argument('--ssh-auth', dest='sshauth', choices=('auto', 'none', 'password'), help="auto: the user name alone, then the stored password; none: the name alone; password: the stored password only")
     parser.add_argument('-r', '--replay', dest='replay', action='store', metavar='logfile', help="replay a capture log")
     parser.add_argument('--scheme', dest='colorscheme', action='store', metavar='colorscheme', help="pick a color scheme")
-    parser.add_argument('--font', dest='font', action='store', metavar='font[,size]', help="request font by name and size ")
-    parser.add_argument('--fontfile', dest='fontfile', action='store', metavar='fontfile[,size]', help="load font file with size")
+    parser.add_argument('--font', dest='font', action='store', metavar='name|path[,size]', help="a font file name such as Bm437_Amstrad_PC-2y, a path, or a family name, with an optional size; the default is Bm437_IBM_VGA_9x16 from the Ultimate Oldschool PC Font Pack, int10h.org")
     parser.add_argument('--no-sixel', dest='sixel', action='store_false', help="neither advertise nor draw sixel graphics, staying strictly ANSI-BBS")
     parser.add_argument('--no-repeat', dest='repeat', action='store_false', help="ignore REP, which ANSI-BBS2 defines but the original ANSI-BBS does not")
     parser.add_argument('-x', '--extensions', dest='extensions', action='store', metavar='name,...|all|none|help', help="switch on sequences beyond ANSI-BBS by name, replacing a directory entry's list; -x help lists them")
@@ -195,33 +194,8 @@ def main():
     if args.replay:
         from .endpointreplay import EndpointReplay
         endpoint = EndpointReplay(path=args.replay)
-    if len({'font', 'fontfile'}.intersection({k: v for k, v in vars(parser.parse_args()).items() if v is not None}))>1:
-        print("Specify font or fontfile, not both.")
-        sys.exit(2)
-    fontsize = False
-    fontnamedefault = ['terminus', 'profont', 'consolas', 'notosansmono', 'dejavusansmono', 'courier']
-    fontpath = "/usr/share/fonts/misc/Bm437_Amstrad_PC-2y.otb"
-    #fontpath = "/usr/share/fonts/misc/Bm437_IBM_VGA_9x16.otb"
-    #fontpath = "/usr/share/fonts/misc/Bm437_IBM_XGA-AI_12x23.otb"
-    if not os.path.isfile(fontpath):
-        del fontpath
-    if args.fontfile:
-        fontfileparam = args.fontfile.split(',')
-        if len(fontfileparam)>2:
-            print("Fontpath: too many comma.")
-            sys.exit(2)
-        if len(fontfileparam) > 1:
-            fontsize = float(fontfileparam[1])
-        fontpath = fontfileparam[0]
-    if args.font:
-        fontparam = args.font.split(',')
-        if len(fontparam)>2:
-            print("Fontpath: too many comma.")
-            sys.exit(2)
-        if len(fontparam) > 1:
-            fontsize = float(fontparam[1])
-        fontname = fontparam[0]
     from .term import Term
+    from . import fonts #pygame, which pybbsterm-xfer, importing this module, must not load
     if args.extensions is not None:
         extensions = parseextensions(args.extensions.split(','), Term.knownextensions, "-x")
     elif bbsentry and "extensions" in bbsentry:
@@ -236,12 +210,20 @@ def main():
     from .keyboardtranslatorbasic import KeyboardTranslatorBasic
     translator = KeyboardTranslatorBasic()
     term.setkeyboardtranslator(translator)
-    if 'fontname' in locals():
-        font = term.setfontbyname(fontname, fontsize)
-    elif 'fontpath' in locals():
-        font = term.setfontbypath(fontpath, fontsize)
+    if args.font:
+        (fontpath, fontsize, why) = fonts.resolve(args.font)
+        if why:
+            print(why)
+            sys.exit(2)
     else:
-        font = term.setfontbyname(fontnamedefault, 24)
+        found = fonts.default()
+        if not found:
+            print(f"No fixed-width font found, not even a generic one; tried {fonts.tried()}. To fix it, {fonts.HINT}.")
+            sys.exit(2)
+        (fontpath, fontsize, recommended) = found
+        if not recommended:
+            print(f"Warning: none of the recommended fonts was found (tried {fonts.tried()}); using {os.path.basename(fontpath)}. For the intended look, {fonts.HINT}.")
+    font = term.setfontbypath(fontpath, fontsize)
     if not font:
         sys.exit(2)
     print(f"Selected font: {font}")
