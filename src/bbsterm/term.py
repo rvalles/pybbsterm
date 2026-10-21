@@ -225,6 +225,11 @@ class Term(object):
             ("Kermit REGET, resume from a Kermit server", "kermit-reget")
             ]
         return
+    def linechoices(self, choices):
+        #XON/XOFF flow control swallows the bytes 0x11 and 0x13, which X/YMODEM sends raw: over it only Kermit, which prefixes them
+        if getattr(self.endpoint, "flow", None) != "xonxoff":
+            return choices
+        return [(label, protocol) for (label, protocol) in choices if protocol and protocol.startswith("kermit")]
     def setbbsentry(self, entry):
         self.bbsentry = entry
         return
@@ -1049,9 +1054,9 @@ class Term(object):
                 return
             self.overlaypicked = sorted(self.overlaymarked) or [self.overlaypath(name)]
             if len(self.overlaypicked) == 1:
-                self.overlaychoices = self.overlayprotocols
+                self.overlaychoices = self.linechoices(self.overlayprotocols)
             else: #XMODEM carries a single file
-                self.overlaychoices = [(f"YMODEM batch, {len(self.overlaypicked)} files", "ymodem"), (f"YMODEM-G batch, {len(self.overlaypicked)} files", "ymodem-g"), (f"Kermit batch, {len(self.overlaypicked)} files", "kermit"), (f"Kermit streaming batch, {len(self.overlaypicked)} files", "kermit-stream")]
+                self.overlaychoices = self.linechoices([(f"YMODEM batch, {len(self.overlaypicked)} files", "ymodem"), (f"YMODEM-G batch, {len(self.overlaypicked)} files", "ymodem-g"), (f"Kermit batch, {len(self.overlaypicked)} files", "kermit"), (f"Kermit streaming batch, {len(self.overlaypicked)} files", "kermit-stream")])
             self.overlayfilesel = self.overlaysel
             self.overlayfiletop = self.overlaytop
             self.overlay = "protocolpicker"
@@ -1211,7 +1216,7 @@ class Term(object):
         (ox, oy, w, h) = self.overlayrect()
         self.overlaysurface = pygame.Surface((w, h))
         self.overlaymode = "receive"
-        self.overlaychoices = self.receiveprotocols
+        self.overlaychoices = self.linechoices(self.receiveprotocols)
         self.overlay = "protocolpicker"
         self.overlaysel = 0
         self.overlaytop = 0

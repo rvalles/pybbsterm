@@ -33,12 +33,16 @@ def entryssh(entry, auth, interactive):
     return sshline(entry["address"], entry.get("port", 22), entry["login"], entry.get("password"), auth or entry.get("sshauth", "auto"), interactive)
 def parseserial(spec):
     param = spec.split(',')
-    if len(param) > 2:
+    if len(param) > 3:
         print("Serial: Too many commas.")
         sys.exit(2)
-    if len(param) > 1:
-        return (param[0], int(param[1]))
-    return (param[0], 115200)
+    return (param[0], int(param[1]) if len(param) > 1 else 115200, checkflow(param[2] if len(param) > 2 else "none", "Serial"))
+def checkflow(flow, where):
+    #pyserial's DSR/DTR flow control works on Windows only, so it is not offered
+    if flow not in ("none", "rtscts", "xonxoff"):
+        print(f"{where}: flow control {flow!r} is not one of none, rtscts or xonxoff.")
+        sys.exit(2)
+    return flow
 def parseextensions(tokens, known, where):
     #-x's comma-separated names or a directory entry's list: all or none alone, or known names
     if not isinstance(tokens, list) or not all(isinstance(token, str) for token in tokens):
@@ -64,7 +68,7 @@ def main():
     parser.add_argument('--save', dest='save', action='store', metavar='hash|name', help="save/update a directory entry instead of connecting")
     parser.add_argument('--login', dest='login', action='store', metavar='user', help="set the login on the entry being saved")
     parser.add_argument('--password', dest='password', action='store_true', help="prompt for the password of the entry being saved")
-    parser.add_argument('-s', '--serial', dest='serial', action='store', metavar='dev[,rate]', help="attach to a serial port, or a pyserial URL such as rfc2217://host:port")
+    parser.add_argument('-s', '--serial', dest='serial', action='store', metavar='dev[,rate[,flow]]', help="attach to a serial port, or a pyserial URL such as rfc2217://host:port; flow control none, rtscts or xonxoff (Kermit only)")
     parser.add_argument('-t', '--tcp', dest='tcp', action='store', metavar='host[:port]', help="make a TCP connection")
     parser.add_argument('--ssh', dest='ssh', action='store', metavar='user@host[:port]', help="connect over SSH, through libssh")
     parser.add_argument('--ssh-auth', dest='sshauth', choices=('auto', 'none', 'password'), help="auto: the user name alone, then the stored password; none: the name alone; password: the stored password only")
@@ -126,8 +130,12 @@ def main():
             (entry["address"], entry["port"]) = parsetcp(args.tcp)
             entry["type"] = "tcp"
         if args.serial:
-            (entry["address"], entry["port"]) = parseserial(args.serial)
+            (entry["address"], entry["port"], flow) = parseserial(args.serial)
             entry["type"] = "serial"
+            if flow == "none":
+                entry.pop("flow", None)
+            else:
+                entry["flow"] = flow
         if args.ssh:
             (entry["login"], entry["address"], entry["port"]) = parsessh(args.ssh)
             entry["type"] = "ssh"
@@ -171,7 +179,7 @@ def main():
             endpoint = EndpointTCP(host=bbsentry["address"], port=bbsentry.get("port", 23))
         elif bbsentry["type"] == "serial":
             from .endpointserial import EndpointSerial
-            endpoint = EndpointSerial(device=bbsentry["address"], rate=bbsentry.get("port", 115200))
+            endpoint = EndpointSerial(device=bbsentry["address"], rate=bbsentry.get("port", 115200), flow=checkflow(bbsentry.get("flow", "none"), f"Entry {bbsentry['name']!r}"))
         elif bbsentry["type"] == "ssh":
             endpoint = entryssh(bbsentry, args.sshauth, True)
         else:
@@ -181,9 +189,9 @@ def main():
     if args.sshauth and not args.ssh and not (bbsentry and bbsentry["type"] == "ssh"):
         parser.error("--ssh-auth applies to SSH connections")
     if args.serial:
-        (serialdev, serialrate) = parseserial(args.serial)
+        (serialdev, serialrate, flow) = parseserial(args.serial)
         from .endpointserial import EndpointSerial
-        endpoint = EndpointSerial(device=serialdev, rate=serialrate)
+        endpoint = EndpointSerial(device=serialdev, rate=serialrate, flow=flow)
     if args.tcp:
         (host, port) = parsetcp(args.tcp)
         from .endpointtcp import EndpointTCP

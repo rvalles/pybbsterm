@@ -6,6 +6,7 @@ class EndpointSerial(object):
             raise ValueError()
         self.serialdev = kwargs['device']
         self.serialrate = kwargs['rate']
+        self.flow = kwargs.get('flow', "none") #none, rtscts or xonxoff
         self.serial = None
         self.ending = threading.Lock()
         self.ended = False
@@ -13,7 +14,7 @@ class EndpointSerial(object):
     def open(self, deliver, closed):
         #deliver(data) returns once the data is taken, and what arrives meanwhile comes in the next read; closed() comes once, at the end
         (self.deliver, self.closed) = (deliver, closed)
-        self.serial = serial.serial_for_url(self.serialdev, self.serialrate, exclusive=True) #a device, or a URL such as rfc2217://host:port
+        self.serial = serial.serial_for_url(self.serialdev, self.serialrate, exclusive=True, rtscts=self.flow == "rtscts", xonxoff=self.flow == "xonxoff") #a device, or a URL such as rfc2217://host:port, whose server is told the flow control
         threading.Thread(target=self.reader, args=(self.serial,), daemon=True).start()
         return
     def reader(self, port):
@@ -54,7 +55,7 @@ class EndpointSerial(object):
     def writable(self):
         return bool(self.serial) and getattr(self.serial, "out_waiting", 0) < 4096 #room left in the output buffer; URL ports block in write instead
     def describe(self):
-        return f"serial:{self.serialdev}@{self.serialrate}"
+        return f"serial:{self.serialdev}@{self.serialrate}"+(f",{self.flow}" if self.flow != "none" else "")
     def user(self, callno):
         print(f"Unimplemented endpoint user function {callno}.")
         return

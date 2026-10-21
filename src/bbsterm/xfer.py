@@ -10,7 +10,7 @@ import tempfile
 import threading
 import contextlib
 from . import bbsdb, xferlog
-from .cli import parsetcp, parseserial, parsessh, sshline, entryssh
+from .cli import parsetcp, parseserial, checkflow, parsessh, sshline, entryssh
 from .xferxmodem import XferXmodem, safename
 from .xferkermit import XferKermit
 from .endpointstdio import EndpointStdio
@@ -124,7 +124,7 @@ def main():
         command = commands[action] = actions.add_parser(action, help=purpose)
         line = command.add_mutually_exclusive_group(required=True)
         line.add_argument('-b', '--bbs', metavar='hash|name', help="connect using a stored directory entry")
-        line.add_argument('-s', '--serial', metavar='dev[,rate]', help="use a serial port, or a pyserial URL such as rfc2217://host:port")
+        line.add_argument('-s', '--serial', metavar='dev[,rate[,flow]]', help="use a serial port, or a pyserial URL such as rfc2217://host:port; flow control none, rtscts or xonxoff (Kermit only)")
         line.add_argument('-t', '--tcp', metavar='host[:port]', help="make a TCP connection")
         line.add_argument('--ssh', metavar='user@host[:port]', help="connect over SSH, to a host whose key pybbsterm has accepted")
         line.add_argument('--stdio', action='store_true', help="talk the protocol on stdin and stdout, as a BBS or another terminal runs an external protocol")
@@ -173,7 +173,7 @@ def main():
         if not tostdout and args.dest is not None and not os.path.isdir(args.dest):
             command.error(f"not a directory: {args.dest}")
     with contextlib.redirect_stdout(sys.stderr): #these print their own errors, and stdout may be the line
-        (bbsname, host, port, device, rate, ssh) = (None, None, None, None, None, None)
+        (bbsname, host, port, device, rate, ssh, flow) = (None, None, None, None, None, None, "none")
         if args.bbs:
             entry = bbsdb.find(bbsdb.load(), args.bbs)
             if not entry:
@@ -181,7 +181,7 @@ def main():
             if entry["type"] == "tcp":
                 (host, port) = (entry["address"], entry.get("port", 23))
             elif entry["type"] == "serial":
-                (device, rate) = (entry["address"], entry.get("port", 115200))
+                (device, rate, flow) = (entry["address"], entry.get("port", 115200), checkflow(entry.get("flow", "none"), f"Entry {entry['name']!r}"))
             elif entry["type"] == "ssh":
                 (host, ssh) = (entry["address"], entryssh(entry, args.sshauth, False))
             else:
@@ -190,12 +190,14 @@ def main():
         if args.tcp:
             (host, port) = parsetcp(args.tcp)
         if args.serial:
-            (device, rate) = parseserial(args.serial)
+            (device, rate, flow) = parseserial(args.serial)
         if args.ssh:
             (user, host, port) = parsessh(args.ssh)
             ssh = sshline(host, port, user, None, args.sshauth or "auto", False)
         if args.sshauth and not ssh:
             command.error("--ssh-auth applies to SSH connections")
+        if flow == "xonxoff" and args.action != "server" and not args.protocol.startswith("kermit"):
+            command.error(f"XON/XOFF flow control swallows the bytes 0x11 and 0x13, which {args.protocol} sends raw; use rtscts, or Kermit, which prefixes them")
     spooldir = None
     if args.action == "send" and "-" in files: #spooled, so the protocols get a size, and the name rides on the file's
         spooldir = tempfile.mkdtemp(prefix="pybbsterm-xfer.")
@@ -212,7 +214,7 @@ def main():
         line = EndpointTCP(host=host, port=port)
     else:
         from .endpointserial import EndpointSerial #only here, so the other lines work without pyserial
-        line = EndpointSerial(device=device, rate=rate)
+        line = EndpointSerial(device=device, rate=rate, flow=flow)
     report = Report(args.quiet, args.stdio and sameline(2, 1))
     sink = sys.stderr if args.verbose and not report.mute else open(os.devnull, "w")
     stop = []

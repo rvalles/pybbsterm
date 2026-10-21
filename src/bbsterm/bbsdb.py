@@ -42,5 +42,5 @@ def find(entries, token):
     return None
 def describe(entry):
     if entry["type"] == "serial":
-        return f"{entry['address']}@{entry.get('port', 115200)}"
+        return f"{entry['address']}@{entry.get('port', 115200)}"+(f",{entry['flow']}" if "flow" in entry else "")
     return f"{entry['address']}:{entry.get('port', 22 if entry['type'] == 'ssh' else 23)}"
