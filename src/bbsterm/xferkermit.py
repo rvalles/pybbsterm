@@ -494,7 +494,7 @@ class XferKermit(object):
         return
     def receiveattributes(self, data):
         i = 0
-        offered = False
+        resume = b''
         while i+1 < len(data):
             (code, n) = (data[i], unchar(data[i+1]))
             value = data[i+2:i+2+n]
@@ -505,11 +505,10 @@ class XferKermit(object):
                 self.filesize = self.size = int(value)*1024
             elif code == 35: #'#': creation date
                 self.filemtime = self.parsedate(value)
-            elif code == 34: #'"': the file type, A for text
-                self.text = value[:1] == b'A'
+            elif code == 34: #'"': the file type, A for text; only logged, the file saved as sent, since MS-Kermit labels binaries text by default
+                self.filetype = "text" if value[:1] == b'A' else "binary"
             elif code == 43 and value[:1] == b'R': #'+R': the sender offers to resume our partial file
-                offered = True
-        resume = self.findpartial() if offered and not self.text else b'' #a converted text partial's length means nothing to the sender
+                resume = self.findpartial()
         self.ack(self.expected, resume)
         self.expected += 1
         return
@@ -601,27 +600,18 @@ class XferKermit(object):
         (self.filesize, self.filemtime, self.fileacked, self.filestart) = (None, None, 0, time.time())
         (self.fileclock, self.longest) = (time.monotonic(), 0)
         (self.size, self.acked) = (None, 0)
-        (self.text, self.heldcr) = (False, False)
+        self.filetype = None #the sender's label, from its attributes
         self.sha = hashlib.sha256()
         self.starttime = time.monotonic() #progress, rate and ETA are the current file's
         self.status = "Receiving, "+self.describe()
         return True
     def writedata(self, data):
-        if self.text: #text's CRLF becomes LF whatever the host; a CR ending a packet waits for what follows
-            data = (b'\r' if self.heldcr else b'')+data
-            self.heldcr = data.endswith(b'\r')
-            if self.heldcr:
-                data = data[:-1]
-            data = data.replace(b'\r\n', b'\n')
         self.file.write(data)
         self.sha.update(data)
         self.fileacked += len(data)
         self.acked = self.fileacked
         return
     def completefile(self):
-        if self.heldcr: #a lone CR at the very end
-            (self.text, self.heldcr) = (False, False)
-            self.writedata(b'\r')
         self.file.close()
         self.file = None
         if self.filemtime:
@@ -701,7 +691,7 @@ class XferKermit(object):
         #the errors by kind, our settings, the file's own rate, what the Send-Init exchange agreed and what the peer offered, for troubleshooting from the log
         elapsed = time.monotonic()-self.fileclock if self.fileclock else 0
         out = {kind: count or None for (kind, count) in self.faults.items()}
-        out.update(mode=self.forceprotocol or "auto", prefixing=self.prefixing if self.action == "send" else None, cps=int(self.fileacked/elapsed) if elapsed > 0 else None)
+        out.update(mode=self.forceprotocol or "auto", type="binary" if self.action == "send" else self.filetype, prefixing=self.prefixing if self.action == "send" else None, cps=int(self.fileacked/elapsed) if elapsed > 0 else None)
         if self.peerinit is not None:
             agreed = [f"window:{self.window}", "check:"+{1: "sum6", 2: "sum12", 3: "crc16"}[self.chk]]+([f"maxpacket:{self.spsiz}"] if self.action == "send" else [])
             agreed += [label for (on, label) in ((self.rept, f"repeat:{chr(self.rept or 32)}"), (self.ebq, f"8thbit:{chr(self.ebq or 32)}"), (self.attributes, "attributes"), (self.resendok, "resend"), (self.streaming, "streaming")) if on]
