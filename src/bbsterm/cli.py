@@ -78,10 +78,13 @@ def main():
     parser.add_argument('--no-sixel', dest='sixel', action='store_false', help="neither advertise nor draw sixel graphics, staying strictly ANSI-BBS")
     parser.add_argument('--no-repeat', dest='repeat', action='store_false', help="ignore REP, which ANSI-BBS2 defines but the original ANSI-BBS does not")
     parser.add_argument('-x', '--extensions', dest='extensions', action='store', metavar='name,...|all|none|help', help="switch on sequences beyond ANSI-BBS by name, replacing a directory entry's list; -x help lists them")
+    parser.add_argument('--transfer-log', dest='transferlog', metavar='FILE', help="append the transfer log to FILE instead of transfers.log in the state directory")
     parser.add_argument('--autodownload', dest='autodownload', action='store_true', help="start a Kermit download when the board sends a Send-Init, as C-Kermit's SET TERMINAL AUTODOWNLOAD")
     args = parser.parse_args()
     if (args.login or args.password) and not args.save:
         parser.error("--login and --password only apply with --save")
+    if args.transferlog and not os.path.isdir(os.path.dirname(os.path.abspath(args.transferlog))):
+        parser.error(f"--transfer-log: no directory for {args.transferlog}")
     #print(vars(args))
     if args.colorscheme == "help":
         from .term import Term
@@ -215,6 +218,7 @@ def main():
     term.repeat = args.repeat
     term.extensions = extensions
     term.autodownload = args.autodownload
+    term.transferlog = args.transferlog
     from .keyboardtranslatorbasic import KeyboardTranslatorBasic
     translator = KeyboardTranslatorBasic()
     term.setkeyboardtranslator(translator)

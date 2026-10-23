@@ -133,6 +133,7 @@ def main():
         command.add_argument('--ssh-auth', dest='sshauth', choices=('auto', 'none', 'password'), help="auto: the user name alone, then the stored password; none: the name alone; password: the stored password only")
         if action != "receive":
             command.add_argument('--prefixing', choices=('all', 'cautious', 'minimal'), help="which control characters Kermit's data packets prefix: all, the default; cautious; or minimal, the fastest, for lines that pass control characters through; NUL, SOH, LF, CR, XON and XOFF always")
+        command.add_argument('--transfer-log', dest='transferlog', metavar='FILE', help="append the transfer log to FILE instead of transfers.log in the state directory")
         command.add_argument('-q', '--quiet', action='store_true', help="no progress or messages, errors only")
         command.add_argument('-v', '--verbose', action='store_true', help="also show the protocols' own diagnostics")
     commands["send"].add_argument('--name', help="the name to send stdin's data under, stdin by default")
@@ -144,6 +145,8 @@ def main():
     args = parser.parse_args()
     command = commands[args.action]
     tostdout = False
+    if args.transferlog and not os.path.isdir(os.path.dirname(os.path.abspath(args.transferlog))):
+        command.error(f"--transfer-log: no directory for {args.transferlog}")
     if args.action == "send":
         files = args.files or (["-"] if not args.stdio and piped(0) else [])
         if not files:
@@ -240,7 +243,7 @@ def main():
         if tostdout or (spooldir and record["local"].startswith(spooldir)):
             fields["local"] = "-"
         try:
-            xferlog.append(xferlog.line(fields))
+            xferlog.append(xferlog.line(fields), args.transferlog)
         except OSError as e:
             report.say(f"Could not write the transfer log: {e}", True)
         report.say(f"{record['status']}: {os.path.basename(record['local'])}, {record['bytes']} bytes")

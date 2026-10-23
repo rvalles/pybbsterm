@@ -12,9 +12,12 @@ def isotime(seconds):
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(seconds))
 def line(fields):
     return " ".join(f"{key}={escape(value)}" for (key, value) in fields.items() if value is not None)
-def append(text):
-    os.makedirs(dirs.statedir(), exist_ok=True)
-    with open(os.path.join(dirs.statedir(), "transfers.log"), "a") as fh:
+def append(text, path=None):
+    #to path, or else the state directory's transfers.log
+    if path is None:
+        os.makedirs(dirs.statedir(), exist_ok=True)
+        path = os.path.join(dirs.statedir(), "transfers.log")
+    with open(path, "a") as fh:
         fh.write(text+"\n")
     return
 def filefields(record, peer, bbs):

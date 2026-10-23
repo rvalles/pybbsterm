@@ -182,6 +182,7 @@ class Term(object):
         self.transferpeer = "-"
         self.overlayxfer = None
         self.autodownload = False #start a Kermit receive when a Send-Init shows up in the output
+        self.transferlog = None #--transfer-log's file, instead of the state directory's transfers.log
         self.outputtail = b''
         self.timerevent = pygame.event.custom_type()
         self.bbsentry = None
@@ -1335,7 +1336,7 @@ class Term(object):
         line = xferlog.line(fields)
         print(f"\nTransfer log: {line}")
         try:
-            xferlog.append(line)
+            xferlog.append(line, self.transferlog)
         except OSError as e: #a log that cannot be written must not end the session
             print(f"Could not write the transfer log: {e}")
         return
