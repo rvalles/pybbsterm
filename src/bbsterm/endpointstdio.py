@@ -41,8 +41,8 @@ class EndpointStdio(object):
                 view = memoryview(data)
                 while view:
                     view = view[os.write(1, view):]
-            except OSError:
-                self.close()
+            except OSError: #the peer is going: write no more, and let the reader end the line once it has delivered what the peer sent last
+                self.live = False
         return
     def writable(self):
         return self.live and (os.name == "nt" or bool(select.select([], [1], [], 0)[1])) #Windows selects only sockets

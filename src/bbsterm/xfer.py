@@ -68,7 +68,7 @@ class Report(object):
         sys.stderr.flush()
         self.shown = len(text)
         return
-def drive(x, inbox, stop, report):
+def drive(x, inbox, stop, report, line):
     #what Term's loop does for a transfer: received bytes in, a tick every 250 ms whether bytes come or not; True if the line closed
     due = time.monotonic()
     closed = False
@@ -82,7 +82,8 @@ def drive(x, inbox, stop, report):
             break
         if data is None:
             closed = True
-            x.cancel("Connection closed")
+            why = getattr(line, "error", None)
+            x.cancel(f"Connection closed: {why}" if why else "Connection closed")
         elif data:
             x.processrecv(data)
         while getattr(x, "notes", None): #Kermit's account of the negotiation
@@ -98,7 +99,7 @@ def serve(line, inbox, stop, report, root, stamp, source, logger, prefixing):
     while True:
         x = XferKermit(action="serve", endpoint=line, directory=root, cwd=cwd, repeat=repeat)
         x.processrecv(leftover)
-        if drive(x, inbox, stop, report) or stop or x.handoff == "finish":
+        if drive(x, inbox, stop, report, line) or stop or x.handoff == "finish":
             return x
         (cwd, leftover, repeat) = (x.cwd, x.leftover, None)
         if x.handoff is None: #refused with an E, or the client's own E
@@ -114,7 +115,7 @@ def serve(line, inbox, stop, report, root, stamp, source, logger, prefixing):
                 report.say(f"Cannot read {e.filename}: {e.strerror}")
                 continue
         x.processrecv(leftover)
-        if drive(x, inbox, stop, report) or stop:
+        if drive(x, inbox, stop, report, line) or stop:
             return x
         if x.logger is None and x.status != "Complete": #a text reply has no log line to report its failure
             report.say(x.status)
@@ -288,12 +289,12 @@ def main():
                     x = XferKermit(action="receive", endpoint=line, forceprotocol=receiveprotocols[args.protocol], directory=directory, stamp=stamp, source=source, name=args.remote, flat=True, logger=logger)
                 else:
                     x = XferXmodem(action="receive", endpoint=line, forceprotocol=receiveprotocols[args.protocol], directory=directory, stamp=stamp, source=source, name=args.name, flat=True, logger=logger)
-                drive(x, inbox, stop, report)
+                drive(x, inbox, stop, report, line)
                 if x.action == "receive" and x.handoff == "kermit" and not stop: #auto found a Kermit sender: carry on from its Send-Init, as Term does
                     leftover = x.leftover
                     x = XferKermit(action="receive", endpoint=line, directory=directory, stamp=stamp, source=source, flat=True, logger=logger)
                     x.processrecv(leftover)
-                    drive(x, inbox, stop, report)
+                    drive(x, inbox, stop, report, line)
     finally:
         report.clear()
         line.close(drain=True)

@@ -8,6 +8,7 @@ class EndpointSerial(object):
         self.serialrate = kwargs['rate']
         self.flow = kwargs.get('flow', "none") #none, rtscts or xonxoff
         self.serial = None
+        self.error = None #why the line ended, when the system said
         self.ending = threading.Lock()
         self.ended = False
         return
@@ -21,8 +22,9 @@ class EndpointSerial(object):
         try:
             while incoming := port.read(port.in_waiting or 1): #empty only after cancel_read, or once a URL port's connection ends
                 self.deliver(incoming)
-        except Exception: #a port closed under the read raises TypeError or SerialException
-            pass
+        except Exception as e: #a port unplugged, or closed under the read, which raises TypeError or SerialException
+            if self.serial: #not our own close
+                self.error = self.error or str(e)
         self.end()
         return
     def end(self):
@@ -35,8 +37,8 @@ class EndpointSerial(object):
         if self.serial:
             try:
                 self.serial.write(data)
-            except OSError:
-                self.close()
+            except OSError as e: #the reader ends the line, once it has delivered what came before
+                self.error = self.error or str(e)
         return
     def close(self, drain=False):
         (port, self.serial) = (self.serial, None)

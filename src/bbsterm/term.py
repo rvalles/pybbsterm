@@ -1378,6 +1378,7 @@ class Term(object):
             elif event.type==pygame.TEXTINPUT and not self.overlay and self.endpoint and self.mutedkey is None: #typed characters, a held key's repeats included
                 self.sendtext(event.text)
             if event.type==self.closeevent:
+                why = getattr(self.endpoint, "error", None)
                 self.endpoint = False
                 self.autotypequeue = b''
                 if self.overlay in ("paste", "filepicker", "protocolpicker") or (self.overlay == "nameprompt" and self.overlaypurpose != "rename"): #their next step needs the line
@@ -1387,7 +1388,7 @@ class Term(object):
                 if self.xfer:
                     self.xfer.cancel()
                     self.xfer = None
-                print("Connection closed.")
+                print(f"Connection closed: {why}." if why else "Connection closed.")
                 print(f"Commands seen: {b''.join(self.controlsequencecmdseen)}")
             if event.type==pygame.KEYDOWN:
                 #print(f"keyb input mod: {event.mod}, key: {event.key}")

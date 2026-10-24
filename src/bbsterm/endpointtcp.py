@@ -10,6 +10,7 @@ class EndpointTCP(object):
         self.sockbufsize = 16384
         self.sock = None
         self.eof = threading.Event()
+        self.error = None #why the connection ended, when the system said
         self.ending = threading.Lock()
         self.ended = False
         return
@@ -24,8 +25,9 @@ class EndpointTCP(object):
         try:
             while incoming := sock.recv(self.sockbufsize):
                 self.deliver(incoming)
-        except Exception: #the socket closed under the read, or the consumer gone, as a terminal that has quit
-            pass
+        except Exception as e: #the connection reset, the socket closed under the read, or the consumer gone, as a terminal that has quit
+            if self.sock: #not our own close
+                self.error = self.error or str(e)
         self.eof.set()
         self.end()
         return
@@ -39,8 +41,8 @@ class EndpointTCP(object):
         if self.sock:
             try:
                 self.sock.sendall(data)
-            except OSError:
-                self.close()
+            except OSError as e: #the reader ends the line, once it has delivered what the peer sent before going
+                self.error = self.error or str(e)
         return
     def close(self, drain=False):
         (sock, self.sock) = (self.sock, None)
