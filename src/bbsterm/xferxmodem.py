@@ -39,6 +39,8 @@ class XferXmodem(object):
         self.errors = 0
         self.cans = 0
         self.senttime = 0
+        self.heard = 0 #when the receiver last sent anything
+        self.refusals = 0
         self.leftover = b''
         self.done = False
         self.starttime = None #set once handshaking is over, to keep rate honest
@@ -77,6 +79,7 @@ class XferXmodem(object):
     def processrecv(self, recv):
         if self.action == "receive":
             return self.processreceive(recv)
+        self.heard = time.monotonic()
         if self.recvhandler == self.handshake:
             self.recent = (self.recent+recv)[-64:]
             if b'\x01# N3' in self.recent: #a Kermit receiver's NAK(0), asking for a Send-Init
@@ -129,6 +132,11 @@ class XferXmodem(object):
             self.xmodemcrc = False
         elif recv == b'G': #a receiver trying streaming first may still offer C or NAK
             self.status = "Receiver asks for streaming (G), which was not chosen"
+            return
+        elif recv == b'\x15': #a checksum-only receiver, which the chosen CRC protocol cannot serve; one NAK could be line noise
+            self.refusals += 1
+            if self.refusals >= 3:
+                self.cancel(f"Receiver asked for checksum XMODEM, but {self.strictnames[self.forceprotocol]} was chosen")
             return
         else:
             print(f'XMODEM handshake extraneous recv {recv}.')
@@ -300,8 +308,15 @@ class XferXmodem(object):
         self.sendheader()
         self.recvhandler = self.headerwait()
     def sendtick(self):
+        now = time.monotonic()
         if self.recvhandler == self.waitstream:
             self.streamblocks()
+            if not self.done and now-self.senttime > 60: #a link that takes nothing for a minute
+                self.cancel("Receiver stopped taking data")
+            return self.done
+        if self.recvhandler in (self.handshake, self.waitack, self.waitgo) or (self.recvhandler == self.waitheaderack and self.fileindex < self.filecount):
+            if now-max(self.waitsince, self.heard) > 60: #the receiver drives every resend, so a minute of silence means it is gone, ymodem.txt's suggested limit
+                self.cancel("Receiver stopped responding")
             return self.done
         #the end of a transfer waits on replies that may never come, such as a lost final ACK
         if time.monotonic()-self.waitsince < 10:
@@ -511,7 +526,10 @@ class XferXmodem(object):
         else:
             self.ack()
     def receiveheader(self, data):
-        (name, rest) = data.split(b'\x00', 1)
+        (name, nul, rest) = data.partition(b'\x00')
+        if not nul: #a header always ends its name with NUL
+            self.nak()
+            return
         if not name: #an empty pathname ends the batch
             self.ack()
             self.finish("Complete" if self.fileindex else "Sender had no files to send")
@@ -542,9 +560,10 @@ class XferXmodem(object):
         self.protocol = {"YMODEM-G": "YMODEM", "XMODEM-G": "XMODEM-CRC", "XMODEM-1K-G": "XMODEM-1K"}[self.protocol]
     def octal(self, field):
         try:
-            return int(field, 8) or None #0 means unknown
+            value = int(field, 8)
         except ValueError:
             return None
+        return value if 0 < value < 253402300800 else None #0 means unknown; past the year 9999, os.utime fails
     def openfile(self, remote, directory, name, size=None, mtime=None):
         try:
             os.makedirs(directory, exist_ok=True)
