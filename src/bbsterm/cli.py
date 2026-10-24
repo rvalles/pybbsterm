@@ -8,6 +8,9 @@ def parsetcp(spec, port=23):
         print("Malformed hostname.")
         sys.exit(2)
     if len(param) > 1:
+        if not (param[1].isdecimal() and 0 < int(param[1]) < 65536):
+            print(f"Port {param[1]!r} is not a number from 1 to 65535.")
+            sys.exit(2)
         return (param[0], int(param[1]))
     return (param[0], port)
 def parsessh(spec):
@@ -35,6 +38,9 @@ def parseserial(spec):
     param = spec.split(',')
     if len(param) > 3:
         print("Serial: Too many commas.")
+        sys.exit(2)
+    if len(param) > 1 and not (param[1].isdecimal() and int(param[1]) > 0):
+        print(f"Serial: rate {param[1]!r} is not a positive number.")
         sys.exit(2)
     return (param[0], int(param[1]) if len(param) > 1 else 115200, checkflow(param[2] if len(param) > 2 else "none", "Serial"))
 def checkflow(flow, where):
