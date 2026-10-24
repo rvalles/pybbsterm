@@ -960,8 +960,13 @@ class Term(object):
         password = self.bbsentry.get("password")
         if password:
             sequence += password+"\r"
+        try:
+            queue = sequence.encode(self.encoding)
+        except UnicodeEncodeError: #which characters is not said, as they may be the password's
+            print(f"\nCannot autotype for {self.bbsentry['name']}: the stored login or password has characters {self.encoding} lacks.")
+            return
         self.autotyped = True
-        self.autotypequeue = sequence.encode(self.encoding)
+        self.autotypequeue = queue
         self.sendautotypebyte()
         return
     def sendautotypebyte(self):
