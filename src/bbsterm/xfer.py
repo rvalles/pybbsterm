@@ -12,7 +12,7 @@ import contextlib
 from . import bbsdb, xferlog
 from .cli import parsetcp, parseserial, checkflow, parsessh, sshline, entryssh
 from .xferxmodem import XferXmodem, safename
-from .xferkermit import XferKermit
+from .xferkermit import XferKermit, errorpacket
 from .endpointstdio import EndpointStdio
 from .endpointtcp import EndpointTCP
 sendprotocols = {"ymodem-fallback": "ymodem-fallback", "ymodem": "ymodem", "ymodem-g": "ymodem-g", "xmodem-auto": None, "xmodem-1k": "xmodem-1k", "xmodem-crc": "xmodem-crc", "xmodem": "xmodem", "kermit": "kermit", "kermit-stream": "kermit-stream", "kermit-resend": "kermit-resend"}
@@ -107,7 +107,12 @@ def serve(line, inbox, stop, report, root, stamp, source, logger, prefixing):
         if x.handoff == "receive":
             x = XferKermit(action="receive", endpoint=line, forceprotocol="kermit", directory=cwd, stamp=stamp, source=source, flat=True, logger=logger)
         else:
-            x = XferKermit(action="send", endpoint=line, logger=None if "text" in x.handoff else logger, prefixing=prefixing, **x.handoff)
+            try:
+                x = XferKermit(action="send", endpoint=line, logger=None if "text" in x.handoff else logger, prefixing=prefixing, **x.handoff)
+            except OSError as e: #gone or unreadable since the command listed it
+                line.write(errorpacket(f"Cannot read {os.path.basename(e.filename or '')}: {e.strerror}"))
+                report.say(f"Cannot read {e.filename}: {e.strerror}")
+                continue
         x.processrecv(leftover)
         if drive(x, inbox, stop, report) or stop:
             return x

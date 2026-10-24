@@ -62,7 +62,7 @@ def initfields(data):
     out = []
     for (i, name) in enumerate(["MAXL", "TIME", "NPAD", "PADC", "EOL", "QCTL", "QBIN", "CHKT", "REPT"][:len(data)]):
         c = data[i]
-        out.append((name, f"{unchar(c) if i < 3 else control(c ^ 64) if i == 3 else control(unchar(c)) if i == 4 else 'none' if c == 32 else chr(c)}"))
+        out.append((name, f"{unchar(c) if i < 3 else control(c ^ 64) if i == 3 else (control(unchar(c)) if 32 <= c < 160 else f'0x{c:02x}') if i == 4 else 'none' if c == 32 else chr(c)}"))
     if len(data) > 9:
         c = 9
         while unchar(data[c]) & 1 and c+1 < len(data): #continuation bytes carry nothing we know
@@ -429,6 +429,9 @@ class XferKermit(object):
             return
         if seq != self.expected % 64:
             return
+        if (ptype in (b'A', b'Z') and self.file is None) or (ptype in (b'F', b'B') and self.file is not None):
+            self.cancel(f"{ptype.decode()} packet out of turn")
+            return
         if ptype == b'F':
             self.receivefile(data)
         elif ptype == b'A':
@@ -494,9 +497,11 @@ class XferKermit(object):
         return
     def receiveattributes(self, data):
         i = 0
-        resume = b''
+        offered = False
         while i+1 < len(data):
             (code, n) = (data[i], unchar(data[i+1]))
+            if n < 0:
+                break
             value = data[i+2:i+2+n]
             i += 2+n
             if code == 49 and value.isdigit(): #'1': length in bytes
@@ -508,30 +513,33 @@ class XferKermit(object):
             elif code == 34: #'"': the file type, A for text; only logged, the file saved as sent, since MS-Kermit labels binaries text by default
                 self.filetype = "text" if value[:1] == b'A' else "binary"
             elif code == 43 and value[:1] == b'R': #'+R': the sender offers to resume our partial file
-                resume = self.findpartial()
-        self.ack(self.expected, resume)
+                offered = True
+        self.ack(self.expected, self.findpartial() if offered else b'')
         self.expected += 1
         return
     def findpartial(self):
         #the newest .part of this name from an earlier session with the same board; the answer carries its length
-        if self.flat: #one directory: the earlier .part has the name freename steered this file away from
-            parts = [p for p in [os.path.join(self.directory, safename(self.remote)+".part")] if p != self.part and os.path.exists(p) and os.path.getsize(p)]
-        else:
-            parts = [p for p in glob.glob(os.path.join(glob.escape(self.directory), "[0-9]"*6, f"*_{self.source}", glob.escape(os.path.basename(self.part)))) if p != self.part and os.path.getsize(p)]
-        if not parts:
-            return b''
-        part = max(parts, key=os.path.getmtime)
-        self.file.close()
-        os.remove(self.part)
-        if not os.listdir(self.sessiondir): #nothing else landed here: leave no empty directory behind
-            os.rmdir(self.sessiondir)
-        self.file = open(part, "ab")
-        (self.part, self.final, self.destination) = (part, part[:-5], os.path.dirname(part))
-        self.path = self.final
-        with open(part, "rb") as fh:
-            while chunk := fh.read(65536):
-                self.sha.update(chunk)
-        self.fileacked = self.acked = os.path.getsize(part)
+        if not self.fileacked: #once per file: a second +R gets the same answer, not another partial
+            if self.flat: #one directory: the earlier .part has the name freename steered this file away from, or a numbered one of its own
+                (stem, ext) = os.path.splitext(safename(self.remote))
+                parts = [os.path.join(self.directory, stem+ext+".part")]+glob.glob(os.path.join(glob.escape(self.directory), glob.escape(stem)+"-[0-9]*"+glob.escape(ext)+".part"))
+            else:
+                parts = glob.glob(os.path.join(glob.escape(self.directory), "[0-9]"*6, f"*_{self.source}", glob.escape(os.path.basename(self.part))))
+            parts = [p for p in parts if p != self.part and os.path.exists(p) and 0 < os.path.getsize(p) and (self.filesize is None or os.path.getsize(p) < self.filesize)] #one as big as the file cannot be a part of it
+            if not parts:
+                return b''
+            part = max(parts, key=os.path.getmtime)
+            self.file.close()
+            os.remove(self.part)
+            if not os.listdir(self.sessiondir): #nothing else landed here: leave no empty directory behind
+                os.rmdir(self.sessiondir)
+            self.file = open(part, "ab")
+            (self.part, self.final, self.destination) = (part, part[:-5], os.path.dirname(part))
+            self.path = self.final
+            with open(part, "rb") as fh:
+                while chunk := fh.read(65536):
+                    self.sha.update(chunk)
+            self.fileacked = self.acked = os.path.getsize(part)
         digits = str(self.fileacked).encode()
         return b'1'+bytes([tochar(len(digits))])+digits
     def parsedate(self, value):
@@ -706,8 +714,8 @@ class XferKermit(object):
         if self.action == "send":
             if status != "Complete" and self.fileindex < self.filecount:
                 self.logfile(status)
-            for (path, fh, size, mtime) in self.files:
-                fh.close()
+            if self.fh:
+                self.fh.close()
         elif self.file: #keep the partial file as .part
             self.file.close()
             self.file = None
@@ -722,11 +730,11 @@ class XferKermit(object):
         self.screen = text is not None #a server's text reply, (header, bytes), goes under an X header to the client's screen
         self.files = [(text[0], io.BytesIO(text[1]), len(text[1]), None)] if self.screen else []
         for path in paths:
-            fh = open(path, "rb")
-            st = os.fstat(fh.fileno())
-            self.files.append((path, fh, st.st_size, int(st.st_mtime)))
+            st = os.stat(path)
+            self.files.append((path, None, st.st_size, int(st.st_mtime))) #each opened in its turn, so a large batch never runs out of descriptors
         self.filecount = len(self.files)
         (self.path, self.fh, self.filesize, self.filemtime) = self.files[0]
+        self.fh = self.fh or open(self.path, "rb")
         self.size = sum(size for (path, fh, size, mtime) in self.files)
         self.donebytes = 0
         self.fileacked = 0
@@ -862,8 +870,9 @@ class XferKermit(object):
             self.interrupt = "Refused by receiver ("+", ".join(reasons.get(c, chr(c)) for c in data[1:])+")"
             self.seof(b'D')
             return
-        if data[:1] == b'1' and len(data) > 2: #the receiver's partial file: carry on after it
-            offset = min(int(data[2:2+unchar(data[1])] or 0), self.filesize)
+        value = data[2:2+unchar(data[1])] if data[:1] == b'1' and len(data) > 2 else b''
+        if value.isdigit(): #the receiver's partial file: carry on after it
+            offset = min(int(value), self.filesize)
             self.sha.update(self.fh.read(offset)) #the hash logged covers the whole file
             self.fileacked = offset
             self.acked = self.donebytes+offset
@@ -918,6 +927,11 @@ class XferKermit(object):
             self.filestart = time.time()
             self.sha = hashlib.sha256()
             self.interrupt = None
+            try:
+                self.fh = open(self.path, "rb")
+            except OSError as e:
+                self.cancel(f"Cannot open {os.path.basename(self.path)}: {e.strerror}")
+                return
             self.sendfile()
         else:
             self.status = "Ending batch"
