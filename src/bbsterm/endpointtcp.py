@@ -18,6 +18,7 @@ class EndpointTCP(object):
         #deliver(data) returns once the data is taken, so a board sending faster than it is drawn is slowed by TCP; closed() comes once, at the end
         (self.deliver, self.closed) = (deliver, closed)
         self.sock = socket.create_connection((self.host, self.port), timeout=5)
+        self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1) #packets and keystrokes leave at once, not held until the last one is acknowledged
         self.sock.settimeout(None) #the reader blocks on recv, where a timeout would read as a disconnect
         threading.Thread(target=self.reader, args=(self.sock,), daemon=True).start()
         return
