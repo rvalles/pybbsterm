@@ -70,6 +70,12 @@ def resolve(spec):
     font = openfont(path, size)
     if not font:
         return (None, None, f"Font {path} is not a fixed-width font, which a terminal needs.")
-    if not size and not font.get_sizes(): #a scalable font with no size given: the pack's outlines are 16 pixels high
+    sizes = [strike[0] for strike in font.get_sizes()]
+    if sizes: #bitmaps, alone or beside outlines as in the pack's Mx fonts: only their sizes, never outlines drawn at another
+        if size and size not in sizes:
+            return (None, None, f"Font {path} has bitmaps at sizes {', '.join(map(str, sizes))} only; leave the size out or pick one of those.")
+        if not size and font.scalable: #unsized, pygame would open it at size 0: the pack's 16 if it has that bitmap
+            size = 16 if 16 in sizes else sizes[0]
+    elif not size: #outlines only, with no size given: the pack's are 16 pixels high
         size = 16
     return (path, size, None)
