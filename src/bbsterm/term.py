@@ -271,6 +271,7 @@ class Term(object):
         self.surfacey = self.rows*self.fonty
         self.setwindowmode(self.surfacex*self.scale, self.surfacey*self.scale)
         self.surface = pygame.Surface((self.surfacex, self.surfacey))
+        self.cell = pygame.Surface((self.fontx, self.fonty))
         return
     def setfontbypath(self, fontpath, fontsize):
         if fontsize:
@@ -720,9 +721,9 @@ class Term(object):
         return b''
     def drawglyph(self, char):
         (x, y) = (self.getcursorx(), self.getcursory())
-        textsurface, textrect = self.font.render(char, fgcolor=self.getfgcolor(), bgcolor=self.getbgcolor())
-        self.surface.blit(textsurface, (x, y), (0, 0, self.fontx, self.fonty))
-        #print(char, textsurface, textrect, self.cursorx*self.fontx, self.cursory*self.fonty)
+        self.cell.fill(self.getbgcolor()) #drawn into a surface of the screen's own format, whose edges crop it: a rendered glyph has per-pixel alpha, which every blit would have to convert, and render_to ignores clipping
+        self.font.render_to(self.cell, (0, 0), char, fgcolor=self.getfgcolor(), bgcolor=self.getbgcolor())
+        self.surface.blit(self.cell, (x, y))
         if self.underline:
             h = max(1, self.fonty//16)
             self.surface.fill(color=self.getfgcolor(), rect=(x, y+self.fonty-h, self.fontx, h))
