@@ -309,9 +309,10 @@ def main():
         if ok:
             report.say(x.status)
     else:
-        ok = bool(records) and all(record["status"] == "Complete" for record in records) and not stop
-    if not ok:
-        report.say(f"pybbsterm-xfer: {stop[0] if stop else x.status}", True)
+        ok = bool(records) and all(record["status"] == "Complete" for record in records) and x.status == "Complete" and not stop
+    if not ok: #a refused or discarded file leaves the transfer itself Complete: its own status says what went wrong
+        failed = next((record["status"] for record in records if record["status"] != "Complete"), None)
+        report.say(f"pybbsterm-xfer: {stop[0] if stop else failed or x.status}", True)
     if stop and stop[0] in ("Cancelled by user", "Terminated"):
         return 130 if stop[0] == "Cancelled by user" else 143
     return 0 if ok else 1

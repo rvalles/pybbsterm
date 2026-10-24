@@ -399,7 +399,7 @@ class XferXmodem(object):
             self.completefile()
         elif self.state == "header": #a sender may end a batch without the empty header
             if self.retries >= 3:
-                self.finish("Complete")
+                self.finish(self.batchend())
             else:
                 self.retries += 1
                 self.sendrequest()
@@ -464,7 +464,7 @@ class XferXmodem(object):
             elif byte == 4: #EOT
                 self.receiveeot()
             elif self.state == "header" and self.fileindex: #board text instead of a header: the sender is done
-                self.finish("Complete", recv[i-1:])
+                self.finish(self.batchend(), recv[i-1:])
                 return True
         if self.done and self.status == "Complete" and not self.leftover: #after a cancel the rest is protocol garbage
             self.leftover = recv[i:]
@@ -621,6 +621,9 @@ class XferXmodem(object):
             self.sendrequest() #ask for the next header
         else:
             self.finish("Complete")
+    def batchend(self):
+        #a batch that ended without its empty header is complete unless the sender announced more files
+        return "Complete" if self.filecount is None or self.fileindex >= self.filecount else f"Sender stopped after {self.fileindex} of {self.filecount} files"
     def ack(self):
         self.endpoint.write(b'\x06')
         self.retries = 0
