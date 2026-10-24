@@ -8,6 +8,7 @@ def path():
 def key(name):
     return f"{crc32.crc(name.encode('utf-8')):08x}"
 def load():
+    #the entries, [] when there is no database yet, or None when one exists but cannot be read, which --save must then not overwrite
     dbpath = path()
     try:
         mode = os.stat(dbpath).st_mode
@@ -16,13 +17,13 @@ def load():
     if os.name != "nt" and mode & 0o077: #Windows reports every file as 0666 and guards access with ACLs instead
         print(f"Refusing to read {dbpath}: mode {mode&0o777:03o} allows group or world access.")
         print(f"Fix it with: chmod 600 {dbpath}")
-        return []
+        return None
     try:
         with open(dbpath, "r") as fh:
             return json.load(fh)
     except (OSError, ValueError) as e:
         print(f"Could not read {dbpath}: {e}")
-        return []
+        return None
 def save(entries):
     dbpath = path()
     os.makedirs(os.path.dirname(dbpath), mode=0o700, exist_ok=True)

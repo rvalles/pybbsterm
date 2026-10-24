@@ -182,7 +182,7 @@ def main():
     with contextlib.redirect_stdout(sys.stderr): #these print their own errors, and stdout may be the line
         (bbsname, host, port, device, rate, ssh, flow) = (None, None, None, None, None, None, "none")
         if args.bbs:
-            entry = bbsdb.find(bbsdb.load(), args.bbs)
+            entry = bbsdb.find(bbsdb.load() or [], args.bbs)
             if not entry:
                 command.error(f"no directory entry matching {args.bbs!r}; pybbsterm --list shows them")
             if entry["type"] == "tcp":

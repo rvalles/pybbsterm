@@ -99,6 +99,8 @@ def main():
         sys.exit(2)
     if args.list:
         entries = bbsdb.load()
+        if entries is None:
+            sys.exit(2)
         if not entries:
             print(f"No directory entries. Expected database at {bbsdb.path()}")
             sys.exit(0)
@@ -121,6 +123,9 @@ def main():
         sys.exit(0)
     if args.save:
         entries = bbsdb.load()
+        if entries is None:
+            print("Not saving, as that would replace the whole database with this one entry.")
+            sys.exit(2)
         entry = bbsdb.find(entries, args.save)
         if not entry:
             if len(args.save) == 8 and all(c in "0123456789abcdefABCDEF" for c in args.save):
@@ -173,7 +178,7 @@ def main():
         sys.exit(2)
     bbsentry = None
     if args.bbs:
-        bbsentry = bbsdb.find(bbsdb.load(), args.bbs)
+        bbsentry = bbsdb.find(bbsdb.load() or [], args.bbs)
         if not bbsentry:
             print(f"No directory entry matching {args.bbs!r}. Try --list.")
             sys.exit(2)
