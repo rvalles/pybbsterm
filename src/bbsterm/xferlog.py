@@ -13,10 +13,12 @@ def isotime(seconds):
 def line(fields):
     return " ".join(f"{key}={escape(value)}" for (key, value) in fields.items() if value is not None)
 def append(text, path=None):
-    #to path, or else the state directory's transfers.log
+    #to path, or else the state directory's transfers.log, kept private as bbs.json and captures/ are: it names boards, peers and local files
     if path is None:
-        os.makedirs(dirs.statedir(), exist_ok=True)
+        os.makedirs(dirs.statedir(), mode=0o700, exist_ok=True)
         path = os.path.join(dirs.statedir(), "transfers.log")
+        os.close(os.open(path, os.O_WRONLY|os.O_CREAT, 0o600))
+        os.chmod(path, 0o600) #a log made before under the umask
     with open(path, "a") as fh:
         fh.write(text+"\n")
     return
