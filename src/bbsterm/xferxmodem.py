@@ -58,12 +58,12 @@ class XferXmodem(object):
         self.fallback = self.forceprotocol == "ymodem-fallback" and len(paths) == 1 #XMODEM carries a single file
         self.files = []
         for path in paths:
-            fh = open(path, "rb")
-            st = os.fstat(fh.fileno())
-            self.files.append((path, fh, st.st_size, int(st.st_mtime)))
+            st = os.stat(path)
+            self.files.append((path, None, st.st_size, int(st.st_mtime))) #each opened in its turn, so a large batch never runs out of descriptors
         self.filecount = len(self.files)
         self.fileindex = 0
         (self.path, self.fh, self.filesize, self.filemtime) = self.files[0]
+        self.fh = open(self.path, "rb")
         self.size = sum(size for (path, fh, size, mtime) in self.files)
         self.donebytes = 0
         self.fileacked = 0
@@ -287,6 +287,11 @@ class XferXmodem(object):
             (self.path, self.fh, self.filesize, self.filemtime) = self.files[self.fileindex]
             self.filestart = time.time()
             self.sha = hashlib.sha256()
+            try:
+                self.fh = open(self.path, "rb")
+            except OSError as e:
+                self.cancel(f"Cannot open {os.path.basename(self.path)}: {e.strerror}")
+                return
             self.status = "Waiting for receiver"
         else:
             self.status = "Ending batch"
@@ -668,8 +673,8 @@ class XferXmodem(object):
         if self.action == "send":
             if status != "Complete" and self.fileindex < self.filecount:
                 self.logfile(status)
-            for (path, fh, size, mtime) in self.files:
-                fh.close()
+            if self.fh:
+                self.fh.close()
         elif self.file: #keep the partial file as .part
             self.file.close()
             self.file = None
