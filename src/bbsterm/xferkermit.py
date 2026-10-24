@@ -873,7 +873,10 @@ class XferKermit(object):
         value = data[2:2+unchar(data[1])] if data[:1] == b'1' and len(data) > 2 else b''
         if value.isdigit(): #the receiver's partial file: carry on after it
             offset = min(int(value), self.filesize)
-            self.sha.update(self.fh.read(offset)) #the hash logged covers the whole file
+            left = offset
+            while left and (chunk := self.fh.read(min(left, 65536))): #the hash logged covers the whole file, read a piece at a time
+                self.sha.update(chunk)
+                left -= len(chunk)
             self.fileacked = offset
             self.acked = self.donebytes+offset
         self.startdata()
