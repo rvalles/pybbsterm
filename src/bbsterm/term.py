@@ -1375,6 +1375,8 @@ class Term(object):
             if event.type==self.closeevent:
                 self.endpoint = False
                 self.autotypequeue = b''
+                if self.overlay in ("paste", "filepicker", "protocolpicker") or (self.overlay == "nameprompt" and self.overlaypurpose != "rename"): #their next step needs the line
+                    self.closeoverlay()
                 if self.pastequeue:
                     self.stoppaste("Paste stopped: the connection closed.")
                 if self.xfer:
