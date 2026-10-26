@@ -198,7 +198,7 @@ class Term(object):
         self.heldkey = None
         self.heldmod = 0
         self.heldtext = ""
-        self.mutedkey = None #a key pressed while an overlay was open: its text, repeats included, must not reach the board
+        self.mutedkey = None #a key pressed while an overlay was open, or one that stopped a paste: its text, repeats included, must not reach the board
         self.keyrepeatable = False
         self.keyrepeatdelay = 500
         self.keyrepeatinterval = 50
@@ -765,8 +765,10 @@ class Term(object):
             self.autotypequeue = b''
             pygame.time.set_timer(self.autotypeevent, 0)
             print("\nAutotype cancelled.")
-        if self.pastequeue:
+        if self.pastequeue: #the key that stops a paste goes no further, as an Enter would send what came so far
             self.stoppaste("Paste stopped.")
+            self.mutedkey = key
+            return
         if mod & pygame.KMOD_ALT:
             if key==ord('x'):
                 pygame.event.post(pygame.event.Event(pygame.QUIT))
@@ -856,14 +858,16 @@ class Term(object):
         self.overlay = "paste"
         return
     def preparepaste(self, text):
-        #CR between lines and none at the end; control characters and what the session encoding lacks are dropped; tabs become spaces, as Synchronet takes TAB for Enter at most prompts
+        #CR between lines and none at the end, nor for trailing lines with nothing left; control characters and what the session encoding lacks are dropped; tabs become spaces, as Synchronet takes TAB for Enter at most prompts
         plan = dict(empty=not text, stripped=0, dropped=0, tabs=0, trimmed=False, preview=[], chunks=[], lines=0, size=0)
         text = text.replace("\r\n", "\n").replace("\r", "\n")
         plan["trimmed"] = text.endswith("\n")
-        lines = text.rstrip("\n").split("\n")
-        for (i, line) in enumerate(lines):
+        (lines, size) = ([], 0)
+        for line in text.rstrip("\n").split("\n"):
             kept = ""
             for char in line:
+                if size+len(kept) > self.pastelimit: #certainly too large: the rest need not be cleaned
+                    break
                 if char == "\t":
                     plan["tabs"] += 1
                     kept += char
@@ -875,9 +879,17 @@ class Term(object):
                         kept += char
                     except UnicodeEncodeError:
                         plan["dropped"] += 1
-            kept = kept.expandtabs(8) #after the stripping, so columns count only what is sent
-            plan["preview"].append(kept)
-            data = kept.encode(self.encoding)+(b'\r' if i < len(lines)-1 else b'')
+            lines.append(kept.expandtabs(8)) #after the stripping, so columns count only what is sent
+            size += len(lines[-1])+1
+            if size > self.pastelimit+1: #the last line's CR, counted above, is never sent
+                plan["size"] = size
+                return plan
+        while lines and not lines[-1]:
+            lines.pop()
+            plan["trimmed"] = True
+        plan["preview"] = lines[:100] #more than the overlay can show
+        for (i, line) in enumerate(lines):
+            data = line.encode(self.encoding)+(b'\r' if i < len(lines)-1 else b'')
             plan["chunks"] += [data[j:j+256] for j in range(0, len(data), 256)] #long lines go in pieces, each waiting for quiet
         plan["lines"] = len(lines) if plan["chunks"] else 0
         plan["size"] = sum(len(chunk) for chunk in plan["chunks"])
@@ -887,10 +899,10 @@ class Term(object):
     def renderpaste(self, h, cols):
         plan = self.pasteplan
         count = lambda n, word: f"{n} {word}"+("" if n == 1 else "s")
-        if not plan["chunks"]:
+        if plan["size"] > self.pastelimit:
+            (title, notes, hint) = ("Too large to paste", [f"Over the {self.formatsize(self.pastelimit)} limit."], " Any key: close ")
+        elif not plan["chunks"]:
             (title, notes, hint) = ("Nothing to paste", ["The clipboard holds no text." if plan["empty"] else "Nothing is left once cleaned up."], " Any key: close ")
-        elif plan["size"] > self.pastelimit:
-            (title, notes, hint) = ("Too large to paste", [f"{self.formatsize(plan['size'])}, over the {self.formatsize(self.pastelimit)} limit."], " Any key: close ")
         else:
             notes = [f"{count(plan['lines'], 'line')}, {self.formatsize(plan['size'])}, at least {self.formatduration(0.15*(len(plan['chunks'])-1))}"]
             if plan["stripped"]:
@@ -1202,6 +1214,7 @@ class Term(object):
         return
     def closeoverlay(self):
         pygame.time.set_timer(self.timerevent, 0)
+        self.pasteplan = None
         self.overlay = None
         self.overlaysurface = None
         self.overlayxfer = None
