@@ -262,6 +262,7 @@ def main():
     if bbsentry:
         term.setbbsentry(bbsentry)
         print(f"Directory entry: {bbsentry['name']} [{bbsdb.key(bbsentry['name'])}]")
-    term.attach(endpoint)
+    if not term.attach(endpoint):
+        sys.exit(1)
     term.loop()
     return

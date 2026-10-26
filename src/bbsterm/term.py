@@ -242,7 +242,8 @@ class Term(object):
         except OSError as e:
             print(f"\nCould not connect: {e}")
             self.endpoint = False
-        return
+            return False
+        return True
     def deliver(self, data):
         #from the endpoint's reader: returns once the loop has drawn this read
         pygame.event.post(pygame.event.Event(self.readevent, data=data))
