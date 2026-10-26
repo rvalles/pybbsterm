@@ -17,6 +17,9 @@ from .endpointstdio import EndpointStdio
 from .endpointtcp import EndpointTCP
 sendprotocols = {"ymodem-fallback": "ymodem-fallback", "ymodem": "ymodem", "ymodem-g": "ymodem-g", "xmodem-auto": None, "xmodem-1k": "xmodem-1k", "xmodem-crc": "xmodem-crc", "xmodem": "xmodem", "kermit": "kermit", "kermit-stream": "kermit-stream", "kermit-resend": "kermit-resend"}
 receiveprotocols = {"auto": None, "ymodem": "ymodem", "ymodem-g": "ymodem-g", "xmodem-1k": "xmodem-1k", "xmodem-crc": "xmodem-crc", "xmodem": "xmodem", "kermit": "kermit", "kermit-get": "kermit-get", "kermit-reget": "kermit-reget"}
+class Halted(Exception):
+    #a signal while the line opens, where nothing polls the stop list
+    pass
 def writeall(fd, data):
     view = memoryview(data)
     while view:
@@ -224,9 +227,15 @@ def main():
         line = EndpointSerial(device=device, rate=rate, flow=flow)
     report = Report(args.quiet, args.stdio and sameline(2, 1))
     sink = sys.stderr if args.verbose and not report.mute else open(os.devnull, "w")
-    stop = []
-    signal.signal(signal.SIGINT, lambda signum, frame: stop.append("Cancelled by user"))
-    signal.signal(signal.SIGTERM, lambda signum, frame: stop.append("Terminated"))
+    (stop, opening) = ([], [])
+    def halt(why):
+        def handler(signum, frame):
+            stop.append(why)
+            if opening: #a connect or an SSH handshake waits up to 20 s: end it at once
+                raise Halted()
+        return handler
+    signal.signal(signal.SIGINT, halt("Cancelled by user"))
+    signal.signal(signal.SIGTERM, halt("Terminated"))
     if tostdout and os.name != "nt":
         os.set_blocking(1, True) #an inherited O_NONBLOCK would make os.write fail instead of waiting
     stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
@@ -268,7 +277,12 @@ def main():
     inbox = queue.Queue()
     try:
         try:
+            opening.append(True)
             line.open(inbox.put, lambda: inbox.put(None)) #inside the try, so the finally below closes the line, and puts a tty back, whatever happens
+            opening.clear()
+        except Halted:
+            report.say(f"pybbsterm-xfer: {stop[0]}", True)
+            return 130 if stop[0] == "Cancelled by user" else 143
         except OSError as e:
             report.say(f"pybbsterm-xfer: cannot open {host or device or 'stdio'}: {e}", True)
             return 1
