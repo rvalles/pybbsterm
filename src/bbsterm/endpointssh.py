@@ -109,6 +109,8 @@ class EndpointSSH(object):
             self.teardown(s, ch)
         except Exception:
             pass
+        for sock in (self.wakeread, self.wakewrite): #nothing waits on them now; a late wake() finds them closed and lets it be
+            sock.close()
         self.end()
         return
     def say(self, text):
