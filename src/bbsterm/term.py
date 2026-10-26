@@ -260,12 +260,12 @@ class Term(object):
         self.screen = pygame.display.set_mode((x, y))
         return
     def adjusttofont(self):
-        #a bitmap font's cell is its strike; a scalable one's is its advance by ascender plus descender, which a padded glyph fills from its top, a rounding row below cropped
+        #a bitmap font's cell is its strike, a scalable one's its advance by ascender plus descender; padded, every glyph is placed from the ascender, so all share a baseline, a rounding row below cropped
+        self.font.pad = True
         strikes = {size: (height, width) for (size, height, width, ppemx, ppemy) in self.font.get_sizes()}
         if strikes:
             (self.fonty, self.fontx) = strikes[self.font.size[0] if type(self.font.size) is tuple else self.font.size]
         else:
-            self.font.pad = True
             self.fontx = round(self.font.get_metrics("#")[0][4])
             self.fonty = self.font.get_sized_ascender()-self.font.get_sized_descender()
         self.surfacex = self.cols*self.fontx
