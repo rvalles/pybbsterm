@@ -515,9 +515,11 @@ class Term(object):
         self.logunhandled(cmd, data, hint if not data or data.isdigit() else None) #hint only at a form the switch would take
         return
     def logunhandled(self, cmd, data, hint=None):
-        if (cmd, data) not in self.controlsequenceunhandled: #legal sequences are ignored; log each distinct one once
+        if (cmd, data) not in self.controlsequenceunhandled and len(self.controlsequenceunhandled) < 256: #legal sequences are ignored; log each distinct one once, the first 256, as a board picks them
             self.controlsequenceunhandled.add((cmd, data))
             print(f"CS unhandled: ESC[{data.decode(self.encoding)}{cmd.decode(self.encoding)}" + (f" ({hint})" if hint else ""))
+            if len(self.controlsequenceunhandled) == 256:
+                print("CS unhandled: 256 distinct ones logged, no more will be")
         return
     def decmode(self, cmd, params):
         #CSI ? n;... h/l: applies the modes whose extension is on, then logs any left once, naming the -x that would take them
@@ -1359,8 +1361,8 @@ class Term(object):
                 self.lastoutput = time.monotonic()
                 if self.capture:
                     self.capture.write(event.data)
-                if self.xfer:
-                    self.lastglyph = None #transfer bytes never reach processtext
+                if self.xfer: #transfer bytes never reach processtext, so whatever escape was unfinished before is over
+                    (self.lastglyph, self.escape, self.controlsequence, self.controlsequencedata, self.controlstring, self.controlstringesc, self.sixelimage) = (None, False, False, b'', None, False, None)
                     done = self.xfer.processrecv(event.data)
                     self.shownotes()
                     if done:
@@ -1390,7 +1392,7 @@ class Term(object):
                     self.xfer.cancel()
                     self.xfer = None
                 print(f"Connection closed: {why}." if why else "Connection closed.")
-                print(f"Commands seen: {b''.join(self.controlsequencecmdseen)}")
+                print(f"Commands seen: {b''.join(sorted(self.controlsequencecmdseen))}")
             if event.type==pygame.KEYDOWN:
                 #print(f"keyb input mod: {event.mod}, key: {event.key}")
                 self.heldkey = event.key
