@@ -696,7 +696,6 @@ class XferXmodem(object):
         self.cksum = self.checksum(buf)
         self.buf = buf
     def sendblock(self):
-        print(f'Sending block {self.blkno}', end='\r', flush=True)
         self.endpoint.write(bytes([1 if len(self.buf) == 128 else 2, self.blkno%256, 255-self.blkno%256])+self.buf+self.cksum) #SOH or STX for 128 or 1024 bytes, the number and its complement, data and check, in one write: over TCP, a lone first byte holds the rest back until it is acknowledged
         self.senttime = time.monotonic()
         self.waitsince = self.senttime
