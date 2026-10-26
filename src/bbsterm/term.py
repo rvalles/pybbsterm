@@ -1,7 +1,6 @@
 import pygame
 import pygame.freetype
 import threading
-import struct
 import time
 import os
 from . import dirs, xferlog
@@ -310,7 +309,6 @@ class Term(object):
         #return (255, 192, 192)
         return self.getfgcolor()
     def processcontrol(self, cmd, data):
-        #print(f"CS ESC[{data.decode(self.encoding)}{cmd.decode(self.encoding)}")
         (glyph, self.lastglyph) = (self.lastglyph, None) #REP repeats only a graphic character received right before it
         params = data.rstrip(bytes(range(0x20, 0x30))) #intermediate bytes trail the parameter bytes
         private = params[:1] in (b'<', b'=', b'>', b'?') #ANSI-BBS leaves these extensions to other documents
@@ -374,7 +372,6 @@ class Term(object):
             p2 = int(params[1]) if len(params) == 2 and params[1] else 1
             self.cursory = min(max(p1, 1), self.rows)
             self.cursorx = min(max(p2, 1), self.cols)
-            #print(f"CS {chr(ord(cmd))} set row: {p1} col: {p2}")
             return
         if cmd == b'J': #Erase in Page
             params = data.split(b';')
@@ -385,7 +382,6 @@ class Term(object):
                 p1 = int(params[0])
             else:
                 p1 = 0
-            #print(f"CS J p1={p1}")
             if p1 == 0: #Erase from the current position to the end of the screen.
                 self.surface.fill(color=self.getbgcolor(), rect=(self.getcursorx(), self.getcursory(), self.fontx*self.cols, self.fonty))
                 self.surface.fill(color=self.getbgcolor(), rect=(0, self.fonty*self.cursory, self.fontx*self.cols, self.fonty*(self.rows-self.cursory)))
@@ -410,7 +406,6 @@ class Term(object):
                 p1 = int(params[0])
             else:
                 p1 = 0
-            #print(f"CS K {p1} requested. R:{self.cursory} C:{self.cursorx}.")
             if p1 == 0: #Erase from the current position to the end of the line.
                 self.surface.fill(color=self.getbgcolor(), rect=(self.getcursorx(), self.getcursory(), self.fontx*self.cols, self.fonty))
                 return
@@ -429,7 +424,6 @@ class Term(object):
             values = iter(params)
             for param in values:
                 pX = int(param) if param else 0
-                #print(f"CS m pX: {pX}")
                 if pX == 0: #Default attribute, white on black
                     self.blink = False
                     self.bright = False
@@ -683,26 +677,21 @@ class Term(object):
                 continue
             self.lastglyph = None #a C0 control ends what REP may repeat; a glyph sets it again below
             if byte == 10:
-                #print("NL!")
                 if self.cursory == self.rows:
-                    #print("scroll text up one line!")
                     self.surface.scroll(0, -self.fonty)
                     self.surface.fill(color=self.getbgcolor(), rect=(0, self.fonty*(self.rows-1), self.fontx*self.cols, self.fonty*self.rows))
                     continue
                 self.cursory += 1
                 continue
             if byte == 12:
-                #print("FF!")
                 self.cursorx = 1
                 self.cursory = 1
                 self.surface.fill(color=self.getbgcolor())
                 continue
             if byte == 13:
-                #print("CR!")
                 self.cursorx = 1
                 continue
             if byte == 8:
-                #print("BS!")
                 self.cursorx = max(1,self.cursorx-1)
                 continue
             if byte == 9: #HT: fixed stops every 8 columns, stops at the right margin
@@ -1367,7 +1356,6 @@ class Term(object):
                     self.endpoint.close()
                 break
             if event.type==self.readevent:
-                #print(f"data: {event.data}")
                 self.lastoutput = time.monotonic()
                 if self.capture:
                     self.capture.write(event.data)
@@ -1404,7 +1392,6 @@ class Term(object):
                 print(f"Connection closed: {why}." if why else "Connection closed.")
                 print(f"Commands seen: {b''.join(sorted(self.controlsequencecmdseen))}")
             if event.type==pygame.KEYDOWN:
-                #print(f"keyb input mod: {event.mod}, key: {event.key}")
                 self.heldkey = event.key
                 self.heldmod = event.mod
                 self.heldtext = event.unicode
