@@ -744,7 +744,7 @@ class XferKermit(object):
         self.sha = hashlib.sha256()
         self.seq = 0
         self.table = {} #packets awaiting their ACK, oldest first
-        self.rtt = 0 #the last acknowledged packet's time from sending to its ACK
+        self.rtt = 0 #the time from sending to ACK of the last packet acknowledged without a resend
         self.attempts = 0
         self.junkruns = 0
         self.interrupt = None
@@ -813,8 +813,10 @@ class XferKermit(object):
         return
     def acknowledged(self, seq, data):
         entry = self.table.pop(seq)
-        self.rtt = time.monotonic()-entry["sent"]
-        if entry["resent"]: #what went out before this resend and is still unacknowledged was lost too, or thrown away by a go-back-N receiver such as E-Kermit
+        since = time.monotonic()-entry["sent"]
+        if not entry["resent"]: #a resent packet's ACK may answer either copy, so only the others time the round trip
+            self.rtt = since
+        elif since >= self.rtt/2: #the resend's own ACK, not the first copy's coming late: what went out before it and is still unacknowledged was lost too, or thrown away by a go-back-N receiver such as E-Kermit
             for other in [s for (s, o) in self.table.items() if o["sent"] < entry["sent"]]:
                 self.resendpacket(other)
                 if self.done:
@@ -951,7 +953,7 @@ class XferKermit(object):
         elif self.table:
             oldest = next(iter(self.table))
             entry = self.table[oldest]
-            late = now-entry["sent"] > (5 if self.state == "sinit" else self.timeout)
+            late = now-entry["sent"] > (5 if self.state == "sinit" else max(self.timeout, 2*self.rtt)) #a slow receiver's queue can hold a packet longer than its TIME
             if late or (entry["suspect"] and now-entry["sent"] > max(1, 1.5*self.rtt)): #a suspect packet's own ACK would have come within a round trip and a half
                 self.faults["timeouts"] += late
                 self.resendpacket(oldest)
