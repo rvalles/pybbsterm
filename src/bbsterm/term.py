@@ -161,6 +161,7 @@ class Term(object):
         self.sixelimage = None
         self.capture = False
         self.endpoint = False
+        self.linelabel = None #the directory entry's name or the line's description, from attach on
         self.scale = 1
         self.xfer = False
         self.overlay = None
@@ -243,6 +244,8 @@ class Term(object):
             print(f"\nCould not connect: {e}")
             self.endpoint = False
             return False
+        self.linelabel = self.bbsentry["name"] if self.bbsentry else endpoint.describe()
+        self.showcaption()
         return True
     def deliver(self, data):
         #from the endpoint's reader: returns once the loop has drawn this read
@@ -741,10 +744,15 @@ class Term(object):
         self.showcaption()
         return
     def showcaption(self):
-        status = ["capturing"] if self.capture else []
+        #the board and its state first, as taskbars cut titles short
+        parts = [self.linelabel] if self.linelabel else []
+        if self.linelabel and not self.endpoint:
+            parts.append("closed")
+        if self.capture:
+            parts.append("capturing")
         if self.pastequeue:
-            status.append(f"pasting {self.pastetotal-len(self.pastequeue)} of {self.pastetotal}, any key stops")
-        pygame.display.set_caption(" - ".join([self.caption, *status]))
+            parts.append(f"pasting {self.pastetotal-len(self.pastequeue)} of {self.pastetotal}, any key stops")
+        pygame.display.set_caption(" - ".join([*parts, self.caption]))
         return
     def processkeyboardinput(self, key, mod, text=""):
         self.keyrepeatable = False #set by the actions that are meant to repeat while the key is held
@@ -1385,6 +1393,7 @@ class Term(object):
                     self.xfer = None
                 print(f"Connection closed: {why}." if why else "Connection closed.")
                 print(f"Commands seen: {b''.join(sorted(self.controlsequencecmdseen))}")
+                self.showcaption()
             if event.type==pygame.KEYDOWN:
                 self.heldkey = event.key
                 self.heldmod = event.mod
