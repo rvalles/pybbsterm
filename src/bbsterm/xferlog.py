@@ -8,6 +8,13 @@ def escape(value):
     if isinstance(value, str):
         value = value.encode("utf-8")
     return "".join(chr(b) if 0x20 < b < 0x7f and b not in b'\\=' else f"\\x{b:02x}" for b in value)
+def formatsize(count):
+    for (unit, scale) in (("MiB", 1<<20), ("KiB", 1<<10)):
+        if count >= scale:
+            return f"{count/scale:.1f} {unit}"
+    return f"{int(count)} B"
+def formatduration(seconds):
+    return f"{int(seconds)//60}:{int(seconds)%60:02d}"
 def isotime(seconds):
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(seconds))
 def line(fields):

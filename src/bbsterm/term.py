@@ -886,11 +886,11 @@ class Term(object):
         plan = self.pasteplan
         count = lambda n, word: f"{n} {word}"+("" if n == 1 else "s")
         if plan["size"] > self.pastelimit:
-            (title, notes, hint) = ("Too large to paste", [f"Over the {self.formatsize(self.pastelimit)} limit."], " Any key: close ")
+            (title, notes, hint) = ("Too large to paste", [f"Over the {xferlog.formatsize(self.pastelimit)} limit."], " Any key: close ")
         elif not plan["chunks"]:
             (title, notes, hint) = ("Nothing to paste", ["The clipboard holds no text." if plan["empty"] else "Nothing is left once cleaned up."], " Any key: close ")
         else:
-            notes = [f"{count(plan['lines'], 'line')}, {self.formatsize(plan['size'])}, at least {self.formatduration(0.15*(len(plan['chunks'])-1))}"]
+            notes = [f"{count(plan['lines'], 'line')}, {xferlog.formatsize(plan['size'])}, at least {xferlog.formatduration(0.15*(len(plan['chunks'])-1))}"]
             if plan["stripped"]:
                 notes.append(f"{count(plan['stripped'], 'control character')} stripped")
             if plan["dropped"]:
@@ -1123,13 +1123,6 @@ class Term(object):
             else:
                 self.overlaydrawtext(2*self.fontx, y, rows[i][:cols], self.overlayfgcolor, self.overlaybgcolor)
         return
-    def formatsize(self, count):
-        for (unit, scale) in (("MiB", 1<<20), ("KiB", 1<<10)):
-            if count >= scale:
-                return f"{count/scale:.1f} {unit}"
-        return f"{int(count)} B"
-    def formatduration(self, seconds):
-        return f"{int(seconds)//60}:{int(seconds)%60:02d}"
     def rendertransfer(self, cols):
         xfer = self.overlayxfer
         if xfer.starttime:
@@ -1141,7 +1134,7 @@ class Term(object):
         else:
             rate = 0
         if rate > 0 and xfer.size and xfer.acked < xfer.size:
-            eta = self.formatduration((xfer.size-xfer.acked)/rate)
+            eta = xferlog.formatduration((xfer.size-xfer.acked)/rate)
         else:
             eta = "--:--"
         if xfer.size is None: #XMODEM receives carry no size
@@ -1161,8 +1154,8 @@ class Term(object):
             1: f"{'Sending' if xfer.action == 'send' else 'Receiving'}: {name}",
             2: f"Protocol: {xfer.protocol}",
             3: f"Status: {xfer.status}",
-            6: f"{self.formatsize(xfer.acked)} received" if fraction is None else f"{self.formatsize(xfer.acked)} of {self.formatsize(xfer.size)} ({fraction*100:.0f}%)",
-            7: f"{self.formatsize(rate)}/s  elapsed {self.formatduration(elapsed)}  ETA {eta}",
+            6: f"{xferlog.formatsize(xfer.acked)} received" if fraction is None else f"{xferlog.formatsize(xfer.acked)} of {xferlog.formatsize(xfer.size)} ({fraction*100:.0f}%)",
+            7: f"{xferlog.formatsize(rate)}/s  elapsed {xferlog.formatduration(elapsed)}  ETA {eta}",
             8: f"Errors: {xfer.errors}",
             11: hint,
             }

@@ -28,13 +28,6 @@ def sameline(a, b):
     if os.name == "nt": #fstat gives pipes no inode there
         return os.isatty(a) and os.isatty(b)
     return os.path.samestat(os.fstat(a), os.fstat(b))
-def formatsize(count):
-    for (unit, scale) in (("MiB", 1<<20), ("KiB", 1<<10)):
-        if count >= scale:
-            return f"{count/scale:.1f} {unit}"
-    return f"{int(count)} B"
-def formatduration(seconds):
-    return f"{int(seconds)//60}:{int(seconds)%60:02d}"
 class Report(object):
     #progress and messages on stderr, since stdout may carry the line or the data
     def __init__(self, quiet, mute):
@@ -60,9 +53,9 @@ class Report(object):
         name = os.path.basename(x.path) or "waiting"
         if x.filecount and x.filecount > 1:
             name += f" ({min(x.fileindex+1, x.filecount)} of {x.filecount})"
-        amount = formatsize(x.acked) if x.size is None else f"{formatsize(x.acked)} of {formatsize(x.size)} ({x.acked*100//x.size if x.size else 100}%)"
-        eta = formatduration((x.size-x.acked)/rate) if rate > 0 and x.size and x.acked < x.size else "--:--"
-        text = f"{name}  {amount}  {formatsize(rate)}/s  ETA {eta}  {x.protocol}: {x.status}"+(f"  errors {x.errors}" if x.errors else "")
+        amount = xferlog.formatsize(x.acked) if x.size is None else f"{xferlog.formatsize(x.acked)} of {xferlog.formatsize(x.size)} ({x.acked*100//x.size if x.size else 100}%)"
+        eta = xferlog.formatduration((x.size-x.acked)/rate) if rate > 0 and x.size and x.acked < x.size else "--:--"
+        text = f"{name}  {amount}  {xferlog.formatsize(rate)}/s  ETA {eta}  {x.protocol}: {x.status}"+(f"  errors {x.errors}" if x.errors else "")
         text = text[:os.get_terminal_size(2).columns-1] #a wrapped line could not be rewritten in place
         sys.stderr.write("\r"+text+" "*(self.shown-len(text)))
         sys.stderr.flush()
