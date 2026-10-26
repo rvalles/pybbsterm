@@ -83,7 +83,7 @@ class Sixel(object):
     def raster(self, values):
         (pan, pad, ph, pv) = values[:4]
         if pan and pad:
-            self.aspect = min(max(round(pan/pad), 1), self.height)
+            self.aspect = min(max(round(pan/pad), 1), max(self.height//6, 1)) #a band of six sixel rows fits on the screen
         (self.rasterwidth, self.rasterheight) = (min(ph, self.width), min(pv, self.height))
         self.fillband()
         return
