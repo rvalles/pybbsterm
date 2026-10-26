@@ -128,6 +128,7 @@ class Term(object):
         pygame.freetype.init()
         pygame.display.set_caption(self.caption)
         self.encoding = "cp437"
+        self.glyphs = [self.controlglyphs.get(byte) or bytes([byte]).decode(self.encoding) for byte in range(256)] #what each byte draws, looked up rather than decoded per byte
         self.bell = "stdout"
         #self.bell = False
         self.cols = 80
@@ -292,10 +293,6 @@ class Term(object):
         self.fgcolor = self.fgcolordefault
         self.bgcolor = self.bgcolordefault
         return scheme
-    def translate(self, byte):
-        if byte[0] in self.controlglyphs:
-            return self.controlglyphs[byte[0]]
-        return byte.decode(self.encoding)
     def getfgcolor(self):
         if self.bright:
             return self.color[1][self.fgcolor]
@@ -717,7 +714,7 @@ class Term(object):
                 else:
                     print("BELL!!!")
                 continue
-            char = self.translate(byte.to_bytes(1, byteorder='big'))
+            char = self.glyphs[byte]
             self.drawglyph(char)
             self.lastglyph = char
         return b''
