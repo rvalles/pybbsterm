@@ -15,8 +15,8 @@ from .xferxmodem import XferXmodem, safename
 from .xferkermit import XferKermit, errorpacket
 from .endpointstdio import EndpointStdio
 from .endpointtcp import EndpointTCP
-sendprotocols = {"ymodem-fallback": "ymodem-fallback", "ymodem": "ymodem", "ymodem-g": "ymodem-g", "xmodem-auto": None, "xmodem-1k": "xmodem-1k", "xmodem-crc": "xmodem-crc", "xmodem": "xmodem", "kermit": "kermit", "kermit-stream": "kermit-stream", "kermit-resend": "kermit-resend"}
-receiveprotocols = {"auto": None, "ymodem": "ymodem", "ymodem-g": "ymodem-g", "xmodem-1k": "xmodem-1k", "xmodem-crc": "xmodem-crc", "xmodem": "xmodem", "kermit": "kermit", "kermit-get": "kermit-get", "kermit-reget": "kermit-reget"}
+sendprotocols = ("ymodem-fallback", "ymodem", "ymodem-g", "xmodem-auto", "xmodem-1k", "xmodem-crc", "xmodem", "kermit", "kermit-stream", "kermit-resend")
+receiveprotocols = ("auto", "ymodem", "ymodem-g", "xmodem-1k", "xmodem-crc", "xmodem", "kermit", "kermit-get", "kermit-reget")
 class Halted(Exception):
     #a signal while the line opens, where nothing polls the stop list
     pass
@@ -290,13 +290,14 @@ def main():
             if args.action == "server":
                 x = serve(line, inbox, stop, report, os.path.realpath(args.dir or os.getcwd()), stamp, source, logger, args.prefixing or "all")
             else:
+                forceprotocol = None if args.protocol in ("auto", "xmodem-auto") else args.protocol #-p takes the protocols' own names, but for the automatic choices
                 if args.action == "send":
                     cls = XferKermit if args.protocol.startswith("kermit") else XferXmodem
-                    x = cls(action="send", paths=files, endpoint=line, forceprotocol=sendprotocols[args.protocol], logger=logger, prefixing=args.prefixing or "all")
+                    x = cls(action="send", paths=files, endpoint=line, forceprotocol=forceprotocol, logger=logger, prefixing=args.prefixing or "all")
                 elif args.protocol.startswith("kermit"):
-                    x = XferKermit(action="receive", endpoint=line, forceprotocol=receiveprotocols[args.protocol], directory=directory, stamp=stamp, source=source, name=args.remote, flat=True, logger=logger)
+                    x = XferKermit(action="receive", endpoint=line, forceprotocol=forceprotocol, directory=directory, stamp=stamp, source=source, name=args.remote, flat=True, logger=logger)
                 else:
-                    x = XferXmodem(action="receive", endpoint=line, forceprotocol=receiveprotocols[args.protocol], directory=directory, stamp=stamp, source=source, name=args.name, flat=True, logger=logger)
+                    x = XferXmodem(action="receive", endpoint=line, forceprotocol=forceprotocol, directory=directory, stamp=stamp, source=source, name=args.name, flat=True, logger=logger)
                 drive(x, inbox, stop, report, line)
                 if x.action == "receive" and x.handoff == "kermit" and not stop: #auto found a Kermit sender: carry on from its Send-Init, as Term does
                     leftover = x.leftover
