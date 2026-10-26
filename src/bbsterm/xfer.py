@@ -83,7 +83,8 @@ def drive(x, inbox, stop, report, line):
             report.say(x.notes.pop(0))
         if time.monotonic() >= due and not x.done:
             x.tick()
-            report.progress(x)
+            if x.action != "serve": #a server waiting for a command has no progress to show
+                report.progress(x)
             due = time.monotonic()+0.25
     return closed
 def serve(line, inbox, stop, report, root, stamp, source, logger, prefixing):
@@ -119,7 +120,7 @@ def main():
     parser = argparse.ArgumentParser(prog="pybbsterm-xfer", description="Send or receive files with pybbsterm's XMODEM, YMODEM and Kermit, without the terminal.")
     actions = parser.add_subparsers(dest="action", required=True)
     commands = {}
-    for (action, protocols, default, purpose) in (("send", sendprotocols, "ymodem-fallback", "send files"), ("receive", receiveprotocols, "auto", "receive files"), ("server", None, None, "serve a directory to a Kermit client until it says FINISH or BYE")):
+    for (action, protocols, default, purpose) in (("send", sendprotocols, "ymodem-fallback", "send files"), ("receive", receiveprotocols, "auto", "receive files"), ("server", None, None, "serve a directory to a Kermit client until it says FINISH or BYE, exiting 0; a line that closes first exits 1")):
         command = commands[action] = actions.add_parser(action, help=purpose)
         line = command.add_mutually_exclusive_group(required=True)
         line.add_argument('-b', '--bbs', metavar='hash|name', help="connect using a stored directory entry")
