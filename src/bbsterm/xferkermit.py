@@ -298,8 +298,9 @@ class XferKermit(object):
             data = body[3:-kind] if length != 32 else body[6:-kind]
             del self.inbuf[:end]
             self.received(seq, ptype, data)
-            if self.done: #what follows the last packet belongs to the terminal again, less the packet's own terminator
-                self.leftover = bytes(self.inbuf).lstrip(b'\r\n\x00') if self.status == "Complete" else b''
+            if self.done: #what follows the last packet belongs to the terminal again, less that packet's terminator, CR or CR LF after any NUL padding; the board's own blank lines stay
+                tail = bytes(self.inbuf).lstrip(b'\x00')
+                self.leftover = (tail[2:] if tail[:2] == b'\r\n' else tail[1:] if tail[:1] == b'\r' else tail) if self.status == "Complete" else b''
                 self.inbuf.clear()
         return
     def checkkind(self, ptype, body):
@@ -683,6 +684,7 @@ class XferKermit(object):
         if self.retries > self.retrylimit:
             self.cancel("Sender stopped responding")
         else:
+            self.naked.add(self.wanted())
             self.endpoint.write(self.frame(b'N', self.wanted()))
             self.deadline = now+self.timeout
         return self.done
