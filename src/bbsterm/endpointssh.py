@@ -24,6 +24,7 @@ SIGNATURES = {
     "ssh_channel_request_shell": (ctypes.c_int, [vp]), "ssh_channel_write": (ctypes.c_int, [vp, ctypes.c_char_p, ctypes.c_uint32]),
     "ssh_channel_read_nonblocking": (ctypes.c_int, [vp, vp, ctypes.c_uint32, ctypes.c_int]), "ssh_channel_is_eof": (ctypes.c_int, [vp]), "ssh_channel_is_closed": (ctypes.c_int, [vp]),
     "ssh_channel_send_eof": (ctypes.c_int, [vp]), "ssh_channel_close": (ctypes.c_int, [vp]), "ssh_channel_free": (None, [vp]),
+    "ssh_channel_select": (ctypes.c_int, [vp, vp, vp, vp]),
 }
 #libssh's values, hardcoded since its header is often not installed; its enums are positional and only ever appended to
 (OPT_HOST, OPT_PORT, OPT_USER, OPT_KNOWNHOSTS, OPT_GLOBAL_KNOWNHOSTS, OPT_PROCESS_CONFIG) = (0, 1, 4, 8, 35, 38)
@@ -35,6 +36,7 @@ METHODS = {0x1: "none", 0x2: "password", 0x4: "publickey", 0x8: "hostbased", 0x1
 #appended at the lowest preference: Synchronet's and Mystic's cryptlib offer only CBC ciphers, older boards only SHA-1; the exchange hash covers both KEXINITs, so no one can force these
 LEGACY = [(15, "+aes128-cbc,aes256-cbc"), (16, "+aes128-cbc,aes256-cbc"), (24, "+diffie-hellman-group14-sha1,diffie-hellman-group-exchange-sha1"), (25, "+ssh-rsa"), (29, "+hmac-sha1"), (30, "+hmac-sha1")]
 PTYMODES = bytes([3, 0, 0, 0, 8, 0]) #VERASE ^H, as Backspace sends, whatever terminal pybbsterm was started from
+NOWAIT = (ctypes.c_long*2)() #a zero struct timeval
 lib = None
 def library():
     #loaded on first use: libssh is needed only for SSH, and is a separate install on some systems
@@ -293,9 +295,12 @@ class EndpointSSH(object):
                     if n != SSH_EOF:
                         self.say(self.failure(s, "SSH connection lost"))
                     return
-            else: #read empty means idle only once libssh has had the socket's data: then wait for more
+            else: #idle only once libssh holds nothing for either stream: reading one can take the other's data off the socket, out of select's sight
                 if L.ssh_channel_is_eof(ch) or L.ssh_channel_is_closed(ch):
                     return
+                ready = (vp*2)(ch, None)
+                if L.ssh_channel_select(ready, None, None, NOWAIT) == SSH_OK and ready[0]:
+                    continue
                 select.select([fd, self.wakeread], [fd] if self.backlog else [], [])
                 self.drainwake()
         return
