@@ -895,8 +895,8 @@ class XferKermit(object):
             return self.spsiz-5-self.chk
         return min(self.spsiz, 94)-2-self.chk
     def fill(self):
-        #send what the window and the link take now, within a time budget; later ACKs and ticks send the rest
-        end = time.monotonic()+0.1
+        #send what the window and the link take now, for as long as a tick lasts, so a stream carries straight on into the next; later ACKs and ticks send the rest
+        end = time.monotonic()+0.25
         while self.state == "sdata" and (self.streaming or self.inwindow()) and time.monotonic() < end and self.endpoint.writable():
             if len(self.pending) < 2*self.budget() and not self.eof:
                 more = self.fh.read(16384)

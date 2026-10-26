@@ -220,8 +220,8 @@ class XferXmodem(object):
         else: #an empty file has no data blocks
             self.sendeot()
     def streamblocks(self):
-        #no ACKs to wait for: send what the link takes now, within a time budget, and the rest on later ticks
-        end = time.monotonic()+0.1
+        #no ACKs to wait for: send what the link takes now, for as long as a tick lasts, so the next one carries straight on, and the rest on later ticks
+        end = time.monotonic()+0.25
         while time.monotonic() < end and self.endpoint.writable():
             if not self.prepareblock():
                 self.sendeot()
