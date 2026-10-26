@@ -94,15 +94,14 @@ def main():
     #print(vars(args))
     if args.colorscheme == "help":
         from .term import Term
-        term = Term()
-        print(f"Color schemes available: {term.setcolorscheme(args.colorscheme)}")
-        sys.exit(2)
+        print(f"Color schemes available: {list(Term.colortable.keys())}")
+        sys.exit(0)
     if args.extensions == "help":
         from .term import Term
         print("Extensions, off unless named with -x or in a directory entry:")
         for (name, what) in Term.knownextensions.items():
             print(f"  {name:<14} {what}")
-        sys.exit(2)
+        sys.exit(0)
     if args.list:
         entries = bbsdb.load()
         if entries is None:
@@ -153,6 +152,10 @@ def main():
         if args.ssh:
             (entry["login"], entry["address"], entry["port"]) = parsessh(args.ssh)
             entry["type"] = "ssh"
+        if entry["type"] != "serial": #another transport's settings go with it, so switching back cannot revive them
+            entry.pop("flow", None)
+        if entry["type"] != "ssh":
+            entry.pop("sshauth", None)
         if args.sshauth:
             if entry["type"] != "ssh":
                 print(f"--ssh-auth applies to ssh entries; {entry['name']!r} is {entry['type']}.")
