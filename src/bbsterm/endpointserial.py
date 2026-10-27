@@ -1,5 +1,6 @@
 import serial
 import threading
+import time
 class EndpointSerial(object):
     def __init__(self, **kwargs):
         if (not "device" in kwargs) or (not "rate" in kwargs):
@@ -44,12 +45,19 @@ class EndpointSerial(object):
         (port, self.serial) = (self.serial, None)
         if port:
             try:
-                if drain: #the last packet out before the port goes
+                if drain and hasattr(port, "out_waiting"): #the last packet out before the port goes, within 2 s: a peer holding CTS down would keep it, and the close after it, waiting for good
+                    end = time.monotonic()+2
+                    while port.out_waiting and time.monotonic() < end:
+                        time.sleep(0.02)
+                    port.reset_output_buffer()
+                    if port.out_waiting: #what the adapter already holds still waits for CTS, and the kernel's close would wait up to its closing_wait, 30 s for USB ports, so let it go
+                        (port.rtscts, port.xonxoff) = (False, False)
+                elif drain: #URL ports
                     port.flush()
                 if hasattr(port, "cancel_read"): #URL ports have none: closing ends their reads
                     port.cancel_read()
                     port.cancel_write()
-            except OSError:
+            except Exception: #an OSError, or the termios.error that pyserial's POSIX port lets through
                 pass
             port.close()
         self.end()
