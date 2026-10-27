@@ -90,11 +90,15 @@ def drive(x, inbox, stop, report, line):
                 report.progress(x)
             due = time.monotonic()+0.25
     return closed
-def serve(line, inbox, stop, report, root, stamp, source, logger, prefixing):
+def windowsize(text):
+    if not text.isdigit() or int(text) > 31:
+        raise argparse.ArgumentTypeError(f"a Kermit window is 0 to 31 packets, not {text}")
+    return int(text)
+def serve(line, inbox, stop, report, root, stamp, source, logger, prefixing, window):
     #Kermit server: command wait, then each command's transaction on a fresh XferKermit, back to command wait whatever its outcome
     (cwd, leftover, repeat) = (root, b'', None)
     while True:
-        x = XferKermit(action="serve", endpoint=line, directory=root, cwd=cwd, repeat=repeat)
+        x = XferKermit(action="serve", endpoint=line, directory=root, cwd=cwd, repeat=repeat, window=window)
         x.processrecv(leftover)
         if drive(x, inbox, stop, report, line) or stop or x.handoff == "finish":
             return x
@@ -103,10 +107,10 @@ def serve(line, inbox, stop, report, root, stamp, source, logger, prefixing):
             report.say(x.status)
             continue
         if x.handoff == "receive":
-            x = XferKermit(action="receive", endpoint=line, forceprotocol="kermit", directory=cwd, stamp=stamp, source=source, flat=True, logger=logger)
+            x = XferKermit(action="receive", endpoint=line, forceprotocol="kermit", directory=cwd, stamp=stamp, source=source, flat=True, logger=logger, window=window)
         else:
             try:
-                x = XferKermit(action="send", endpoint=line, logger=None if "text" in x.handoff else logger, prefixing=prefixing, **x.handoff)
+                x = XferKermit(action="send", endpoint=line, logger=None if "text" in x.handoff else logger, prefixing=prefixing, window=window, **x.handoff)
             except OSError as e: #gone or unreadable since the command listed it
                 line.write(errorpacket(f"Cannot read {os.path.basename(e.filename or '')}: {e.strerror}"))
                 report.say(f"Cannot read {e.filename}: {e.strerror}")
@@ -136,6 +140,7 @@ def main():
         command.add_argument('--ssh-auth', dest='sshauth', choices=('auto', 'none', 'password'), help="auto: the user name alone, then the stored password; none: the name alone; password: the stored password only")
         if action != "receive":
             command.add_argument('--prefixing', choices=('all', 'cautious', 'minimal'), help="which control characters Kermit's data packets prefix: all, the default; cautious; or minimal, the fastest, for lines that pass control characters through; NUL, SOH, LF, CR, XON and XOFF always")
+        command.add_argument('--window', type=windowsize, metavar='N', help="how many Kermit packets may be in flight at once, 1 to 31, 31 by default; 0 or 1 turn sliding windows off. The smaller of our window and the peer's is used: lower ours for a peer that offers more than it can hold")
         command.add_argument('--transfer-log', dest='transferlog', metavar='FILE', help="append the transfer log to FILE instead of transfers.log in the state directory")
         command.add_argument('-q', '--quiet', action='store_true', help="no progress or messages, errors only")
         command.add_argument('-v', '--verbose', action='store_true', help="also show the protocols' own diagnostics")
@@ -164,6 +169,8 @@ def main():
             command.error(f"{args.protocol} carries a single file")
         if args.prefixing is not None and not args.protocol.startswith("kermit"):
             command.error(f"--prefixing is for Kermit; {args.protocol} sends every byte raw")
+        if args.window is not None and not args.protocol.startswith("kermit"):
+            command.error(f"--window is for Kermit, not {args.protocol}")
         missing = [f for f in files if f != "-" and not os.path.isfile(f)]
         if missing:
             command.error(f"not a file: {', '.join(missing)}")
@@ -173,6 +180,8 @@ def main():
     else:
         if (args.remote is None) == (args.protocol in ("kermit-get", "kermit-reget")):
             command.error("--remote goes with -p kermit-get or kermit-reget, which need it")
+        if args.window is not None and not args.protocol.startswith(("kermit", "auto")):
+            command.error(f"--window is for Kermit, not {args.protocol}")
         if args.name is not None and args.protocol not in ("auto", "xmodem-1k", "xmodem-crc", "xmodem"):
             command.error(f"--name is for XMODEM, which carries no name; {args.protocol} sends its own")
         if args.dest == "-" and args.stdio:
@@ -288,20 +297,20 @@ def main():
             return 1
         with contextlib.redirect_stdout(sink): #the protocols print diagnostics, which must not reach a stdout carrying the line or the data
             if args.action == "server":
-                x = serve(line, inbox, stop, report, os.path.realpath(args.dir or os.getcwd()), stamp, source, logger, args.prefixing or "all")
+                x = serve(line, inbox, stop, report, os.path.realpath(args.dir or os.getcwd()), stamp, source, logger, args.prefixing or "all", args.window)
             else:
                 forceprotocol = None if args.protocol in ("auto", "xmodem-auto") else args.protocol #-p takes the protocols' own names, but for the automatic choices
                 if args.action == "send":
                     cls = XferKermit if args.protocol.startswith("kermit") else XferXmodem
-                    x = cls(action="send", paths=files, endpoint=line, forceprotocol=forceprotocol, logger=logger, prefixing=args.prefixing or "all")
+                    x = cls(action="send", paths=files, endpoint=line, forceprotocol=forceprotocol, logger=logger, prefixing=args.prefixing or "all", window=args.window)
                 elif args.protocol.startswith("kermit"):
-                    x = XferKermit(action="receive", endpoint=line, forceprotocol=forceprotocol, directory=directory, stamp=stamp, source=source, name=args.remote, flat=True, logger=logger)
+                    x = XferKermit(action="receive", endpoint=line, forceprotocol=forceprotocol, directory=directory, stamp=stamp, source=source, name=args.remote, flat=True, logger=logger, window=args.window)
                 else:
                     x = XferXmodem(action="receive", endpoint=line, forceprotocol=forceprotocol, directory=directory, stamp=stamp, source=source, name=args.name, flat=True, logger=logger)
                 drive(x, inbox, stop, report, line)
                 if x.action == "receive" and x.handoff == "kermit" and not stop: #auto found a Kermit sender: carry on from its Send-Init, as Term does
                     leftover = x.leftover
-                    x = XferKermit(action="receive", endpoint=line, directory=directory, stamp=stamp, source=source, flat=True, logger=logger)
+                    x = XferKermit(action="receive", endpoint=line, directory=directory, stamp=stamp, source=source, flat=True, logger=logger, window=args.window)
                     x.processrecv(leftover)
                     drive(x, inbox, stop, report, line)
     finally:
