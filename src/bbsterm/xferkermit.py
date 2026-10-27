@@ -98,9 +98,9 @@ class XferKermit(object):
         self.forceprotocol = kwargs.get("forceprotocol") #send: kermit, kermit-stream or kermit-resend; receive: None (auto), kermit, kermit-get or kermit-reget
         self.logger = kwargs.get("logger") #called with one dict per file, for the transfer log
         self.prefixing = kwargs.get("prefixing", "all") #which control bytes our data packets prefix
-        if kwargs.get("window") is not None: #a smaller window, for a peer that offers more than it can hold; 0 or 1 turn windows off
+        if kwargs.get("window") is not None: #a smaller window, for a peer that offers more than it can hold; 0 turns windows off, 1 agrees to a window of one
             self.windowsize = max(1, kwargs["window"])
-            if self.windowsize == 1:
+            if kwargs["window"] == 0:
                 self.caps &= ~4
         self.errors = 0
         self.faults = dict(damaged=0, timeouts=0, naks=0, resent=0) #what the errors were: packets arriving damaged, timeouts, NAKs sent or received, packets we sent again

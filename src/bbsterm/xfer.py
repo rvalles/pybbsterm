@@ -140,7 +140,7 @@ def main():
         command.add_argument('--ssh-auth', dest='sshauth', choices=('auto', 'none', 'password'), help="auto: the user name alone, then the stored password; none: the name alone; password: the stored password only")
         if action != "receive":
             command.add_argument('--prefixing', choices=('all', 'cautious', 'minimal'), help="which control characters Kermit's data packets prefix: all, the default; cautious; or minimal, the fastest, for lines that pass control characters through; NUL, SOH, LF, CR, XON and XOFF always")
-        command.add_argument('--window', type=windowsize, metavar='N', help="how many Kermit packets may be in flight at once, 1 to 31, 31 by default; 0 or 1 turn sliding windows off. The smaller of our window and the peer's is used: lower ours for a peer that offers more than it can hold")
+        command.add_argument('--window', type=windowsize, metavar='N', help="how many Kermit packets may be in flight at once, 1 to 31, 31 by default, or 0 to leave sliding windows out altogether. The smaller of our window and the peer's is used: lower ours for a peer that offers more than it can hold")
         command.add_argument('--transfer-log', dest='transferlog', metavar='FILE', help="append the transfer log to FILE instead of transfers.log in the state directory")
         command.add_argument('-q', '--quiet', action='store_true', help="no progress or messages, errors only")
         command.add_argument('-v', '--verbose', action='store_true', help="also show the protocols' own diagnostics")
