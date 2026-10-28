@@ -1,9 +1,8 @@
-import os
-os.environ.setdefault("SDL_VIDEO_X11_WMCLASS", "pybbsterm") #before pygame, which under X11 names it after the script: the window's class on X11 and its app_id on Wayland, which taskbars group by
 import pygame
 import pygame.freetype
 import threading
 import time
+import os
 from . import dirs, xferlog
 from .xferxmodem import XferXmodem, safename, freename
 from .xferkermit import XferKermit, sendinit
