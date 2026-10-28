@@ -185,6 +185,8 @@ class Term(object):
         self.overlayxfer = None
         self.autodownload = False #start a Kermit receive when a Send-Init shows up in the output
         self.transferlog = None #--transfer-log's file, instead of the state directory's transfers.log
+        self.prefixing = "all" #which control bytes Kermit sends prefix: --prefixing, or the directory entry's
+        self.kermitwindow = None #the Kermit window to state, --window or the entry's; None for the protocol's own
         self.outputtail = b''
         self.timerevent = pygame.event.custom_type()
         self.bbsentry = None
@@ -1211,7 +1213,7 @@ class Term(object):
     def starttransfer(self, index):
         (label, forceprotocol) = self.overlaychoices[index]
         self.transferpeer = self.endpoint.describe()
-        kwargs = dict(paths=self.overlaypicked, action="send", endpoint=self.endpoint, logger=self.logtransfer)
+        kwargs = dict(paths=self.overlaypicked, action="send", endpoint=self.endpoint, logger=self.logtransfer, prefixing=self.prefixing, window=self.kermitwindow)
         if forceprotocol:
             kwargs["forceprotocol"] = forceprotocol
         try:
@@ -1251,7 +1253,7 @@ class Term(object):
     def startreceive(self, name):
         self.transferpeer = self.endpoint.describe()
         cls = XferKermit if self.overlayreceive and self.overlayreceive.startswith("kermit") else XferXmodem
-        self.xfer = cls(action="receive", endpoint=self.endpoint, forceprotocol=self.overlayreceive, directory=os.getcwd(), stamp=self.overlaystamp, source=self.transfersource(), name=name, logger=self.logtransfer)
+        self.xfer = cls(action="receive", endpoint=self.endpoint, forceprotocol=self.overlayreceive, directory=os.getcwd(), stamp=self.overlaystamp, source=self.transfersource(), name=name, logger=self.logtransfer, window=self.kermitwindow)
         self.overlayxfer = self.xfer
         self.overlay = "transfer"
         pygame.time.set_timer(self.timerevent, 250) #drives the receiver's timeouts as well as the display
@@ -1259,7 +1261,7 @@ class Term(object):
     def startkermit(self, data):
         #a Kermit sender found by auto or by autodownload: carry on from its Send-Init
         self.transferpeer = self.endpoint.describe()
-        self.xfer = XferKermit(action="receive", endpoint=self.endpoint, directory=os.getcwd(), stamp=self.overlaystamp, source=self.transfersource(), logger=self.logtransfer)
+        self.xfer = XferKermit(action="receive", endpoint=self.endpoint, directory=os.getcwd(), stamp=self.overlaystamp, source=self.transfersource(), logger=self.logtransfer, window=self.kermitwindow)
         self.overlayxfer = self.xfer
         self.overlay = "transfer"
         pygame.time.set_timer(self.timerevent, 250)

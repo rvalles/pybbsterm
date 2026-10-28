@@ -43,6 +43,23 @@ def parseserial(spec):
         print(f"Serial: rate {param[1]!r} is not a positive number.")
         sys.exit(2)
     return (param[0], int(param[1]) if len(param) > 1 else 115200, checkflow(param[2] if len(param) > 2 else "none", "Serial"))
+def windowsize(text):
+    if not text.isdigit() or int(text) > 31:
+        raise argparse.ArgumentTypeError(f"a Kermit window is 0 to 31 packets, not {text}")
+    return int(text)
+def kermitsettings(entry, prefixing, window):
+    #--prefixing and --window, else the directory entry's, which a hand edit may have spoiled
+    if entry and prefixing is None and "prefixing" in entry:
+        prefixing = entry["prefixing"]
+        if prefixing not in ("all", "cautious", "minimal"):
+            print(f"Entry {entry['name']!r}: prefixing {prefixing!r} is not one of all, cautious or minimal.")
+            sys.exit(2)
+    if entry and window is None and "window" in entry:
+        window = entry["window"]
+        if type(window) is not int or not 0 <= window <= 31:
+            print(f"Entry {entry['name']!r}: window {window!r} is not a number from 0 to 31.")
+            sys.exit(2)
+    return (prefixing or "all", window)
 def checkflow(flow, where):
     #pyserial's DSR/DTR flow control works on Windows only, so it is not offered
     if flow not in ("none", "rtscts", "xonxoff"):
@@ -85,6 +102,8 @@ def main():
     parser.add_argument('--no-repeat', dest='repeat', action='store_false', help="ignore REP, which ANSI-BBS2 defines but the original ANSI-BBS does not")
     parser.add_argument('-x', '--extensions', dest='extensions', action='store', metavar='name,...|all|none|help', help="switch on sequences beyond ANSI-BBS by name, replacing a directory entry's list; -x help lists them")
     parser.add_argument('--transfer-log', dest='transferlog', metavar='FILE', help="append the transfer log to FILE instead of transfers.log in the state directory")
+    parser.add_argument('--prefixing', choices=('all', 'cautious', 'minimal'), help="which control characters Kermit's data packets prefix: all, the default; cautious; or minimal, the fastest, for lines that pass control characters through; NUL, SOH, LF, CR, XON and XOFF always. --save stores it on the entry")
+    parser.add_argument('--window', type=windowsize, metavar='N', help="how many Kermit packets may be in flight at once, 1 to 31, 31 by default, or 0 to leave sliding windows out altogether; the smaller of ours and the peer's is used. --save stores it on the entry")
     parser.add_argument('--autodownload', dest='autodownload', action='store_true', help="start a Kermit download when the board sends a Send-Init, as C-Kermit's SET TERMINAL AUTODOWNLOAD")
     args = parser.parse_args()
     if (args.login or args.password) and not args.save:
@@ -124,6 +143,10 @@ def main():
                 creds = f"{creds} ext:{extensionslabel(entry['extensions'])}".lstrip()
             if "sshauth" in entry:
                 creds = f"{creds} auth:{entry['sshauth']}".lstrip()
+            if "prefixing" in entry:
+                creds = f"{creds} pfx:{entry['prefixing']}".lstrip()
+            if "window" in entry:
+                creds = f"{creds} win:{entry['window']}".lstrip()
             print(f"{bbsdb.key(entry['name'])}  {kind:<7} {bbsdb.describe(entry):<28} {entry['name']:<24} {creds}".rstrip())
         sys.exit(0)
     if args.save:
@@ -177,8 +200,18 @@ def main():
                 entry.pop("extensions", None)
             else:
                 entry["extensions"] = tokens #as given, so all keeps meaning every extension
+        if args.prefixing == "all":
+            entry.pop("prefixing", None)
+        elif args.prefixing:
+            entry["prefixing"] = args.prefixing
+        if args.window == 31:
+            entry.pop("window", None)
+        elif args.window is not None:
+            entry["window"] = args.window
         bbsdb.save(entries)
         ext = f" ext:{extensionslabel(entry['extensions'])}" if "extensions" in entry else ""
+        ext += f" pfx:{entry['prefixing']}" if "prefixing" in entry else ""
+        ext += f" win:{entry['window']}" if "window" in entry else ""
         print(f"Saved {entry['name']!r} [{bbsdb.key(entry['name'])}] {entry['type']} {bbsdb.describe(entry)}{ext} to {bbsdb.path()}")
         sys.exit(0)
     endpoints = {'serial', 'tcp', 'ssh', 'replay', 'bbs'}.intersection({k: v for k, v in vars(args).items() if v is not None})
@@ -227,12 +260,14 @@ def main():
         extensions = parseextensions(bbsentry["extensions"], Term.knownextensions, f"Entry {bbsentry['name']!r}")
     else:
         extensions = set()
+    (prefixing, window) = kermitsettings(bbsentry, args.prefixing, args.window)
     term = Term()
     term.sixel = args.sixel
     term.repeat = args.repeat
     term.extensions = extensions
     term.autodownload = args.autodownload
     term.transferlog = args.transferlog
+    (term.prefixing, term.kermitwindow) = (prefixing, window)
     from .keyboardtranslatorbasic import KeyboardTranslatorBasic
     translator = KeyboardTranslatorBasic()
     term.setkeyboardtranslator(translator)

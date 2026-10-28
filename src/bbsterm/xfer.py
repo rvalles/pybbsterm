@@ -10,7 +10,7 @@ import tempfile
 import threading
 import contextlib
 from . import bbsdb, xferlog
-from .cli import parsetcp, parseserial, checkflow, parsessh, sshline, entryssh
+from .cli import parsetcp, parseserial, checkflow, parsessh, sshline, entryssh, windowsize, kermitsettings
 from .xferxmodem import XferXmodem, safename
 from .xferkermit import XferKermit, errorpacket
 from .endpointstdio import EndpointStdio
@@ -90,10 +90,6 @@ def drive(x, inbox, stop, report, line):
                 report.progress(x)
             due = time.monotonic()+0.25
     return closed
-def windowsize(text):
-    if not text.isdigit() or int(text) > 31:
-        raise argparse.ArgumentTypeError(f"a Kermit window is 0 to 31 packets, not {text}")
-    return int(text)
 def serve(line, inbox, stop, report, root, stamp, source, logger, prefixing, window):
     #Kermit server: command wait, then each command's transaction on a fresh XferKermit, back to command wait whatever its outcome
     (cwd, leftover, repeat) = (root, b'', None)
@@ -192,7 +188,7 @@ def main():
         if not tostdout and args.dest is not None and not os.path.isdir(args.dest):
             command.error(f"not a directory: {args.dest}")
     with contextlib.redirect_stdout(sys.stderr): #these print their own errors, and stdout may be the line
-        (bbsname, host, port, device, rate, ssh, flow) = (None, None, None, None, None, None, "none")
+        (bbsname, host, port, device, rate, ssh, flow, entry) = (None, None, None, None, None, None, "none", None)
         if args.bbs:
             entry = bbsdb.find(bbsdb.load() or [], args.bbs)
             if not entry:
@@ -206,6 +202,7 @@ def main():
             else:
                 command.error(f"entry {entry['name']!r} uses transport {entry['type']!r}, which pybbsterm cannot speak")
             bbsname = entry["name"]
+        (prefixing, window) = kermitsettings(entry, getattr(args, "prefixing", None), args.window) #receive has no --prefixing
         if args.tcp:
             (host, port) = parsetcp(args.tcp)
         if args.serial:
@@ -297,20 +294,20 @@ def main():
             return 1
         with contextlib.redirect_stdout(sink): #the protocols print diagnostics, which must not reach a stdout carrying the line or the data
             if args.action == "server":
-                x = serve(line, inbox, stop, report, os.path.realpath(args.dir or os.getcwd()), stamp, source, logger, args.prefixing or "all", args.window)
+                x = serve(line, inbox, stop, report, os.path.realpath(args.dir or os.getcwd()), stamp, source, logger, prefixing, window)
             else:
                 forceprotocol = None if args.protocol in ("auto", "xmodem-auto") else args.protocol #-p takes the protocols' own names, but for the automatic choices
                 if args.action == "send":
                     cls = XferKermit if args.protocol.startswith("kermit") else XferXmodem
-                    x = cls(action="send", paths=files, endpoint=line, forceprotocol=forceprotocol, logger=logger, prefixing=args.prefixing or "all", window=args.window)
+                    x = cls(action="send", paths=files, endpoint=line, forceprotocol=forceprotocol, logger=logger, prefixing=prefixing, window=window)
                 elif args.protocol.startswith("kermit"):
-                    x = XferKermit(action="receive", endpoint=line, forceprotocol=forceprotocol, directory=directory, stamp=stamp, source=source, name=args.remote, flat=True, logger=logger, window=args.window)
+                    x = XferKermit(action="receive", endpoint=line, forceprotocol=forceprotocol, directory=directory, stamp=stamp, source=source, name=args.remote, flat=True, logger=logger, window=window)
                 else:
                     x = XferXmodem(action="receive", endpoint=line, forceprotocol=forceprotocol, directory=directory, stamp=stamp, source=source, name=args.name, flat=True, logger=logger)
                 drive(x, inbox, stop, report, line)
                 if x.action == "receive" and x.handoff == "kermit" and not stop: #auto found a Kermit sender: carry on from its Send-Init, as Term does
                     leftover = x.leftover
-                    x = XferKermit(action="receive", endpoint=line, directory=directory, stamp=stamp, source=source, flat=True, logger=logger, window=args.window)
+                    x = XferKermit(action="receive", endpoint=line, directory=directory, stamp=stamp, source=source, flat=True, logger=logger, window=window)
                     x.processrecv(leftover)
                     drive(x, inbox, stop, report, line)
     finally:
