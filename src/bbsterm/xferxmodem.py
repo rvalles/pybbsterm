@@ -78,7 +78,11 @@ class XferXmodem(object):
         self.status = "Waiting for receiver"
     def processrecv(self, recv):
         if self.action == "receive":
-            return self.processreceive(recv)
+            try:
+                return self.processreceive(recv)
+            except OSError as e: #saving the file: a full disk, or its directory or permissions changed under us
+                self.cancel(f"Cannot save {os.path.basename(self.final)}: {e.strerror or e}")
+                return True
         self.heard = time.monotonic()
         if self.recvhandler == self.handshake:
             self.recent = (self.recent+recv)[-64:]
@@ -608,12 +612,12 @@ class XferXmodem(object):
         self.completefile()
     def completefile(self):
         self.file.close()
-        self.file = None
         if self.filemtime:
             os.utime(self.part, (self.filemtime, self.filemtime))
         if os.path.exists(self.final): #taken while we were receiving
             self.final = freename(os.path.dirname(self.final), os.path.basename(self.final))
         os.rename(self.part, self.final)
+        self.file = None #only now: a cancel for a failed rename still logs the .part
         self.path = self.final
         self.logfile("Complete")
         self.fileindex += 1

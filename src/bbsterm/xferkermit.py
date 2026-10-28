@@ -361,7 +361,10 @@ class XferKermit(object):
             self.finish(f"Error from {dict(send='receiver', receive='sender', serve='client')[self.action]}: {self.decode(data).decode('ascii', 'replace')}")
             return
         if self.action == "receive":
-            self.receivepacket(seq, ptype, data)
+            try:
+                self.receivepacket(seq, ptype, data)
+            except OSError as e: #saving the file: a full disk, or its directory or permissions changed under us
+                self.cancel(f"Cannot save {os.path.basename(self.final)}: {e.strerror or e}")
         elif self.action == "serve":
             self.servepacket(seq, ptype, data)
         else:
@@ -626,12 +629,12 @@ class XferKermit(object):
         return
     def completefile(self):
         self.file.close()
-        self.file = None
         if self.filemtime:
             os.utime(self.part, (self.filemtime, self.filemtime))
         if os.path.exists(self.final): #taken while we were receiving
             self.final = freename(os.path.dirname(self.final), os.path.basename(self.final))
         os.rename(self.part, self.final)
+        self.file = None #only now: a cancel for a failed rename still logs the .part
         self.path = self.final
         self.logfile("Complete")
         self.fileindex += 1
