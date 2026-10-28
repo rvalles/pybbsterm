@@ -1,5 +1,6 @@
 import os
 import json
+import tempfile
 from . import dirs
 from .crc import Crc
 crc32 = Crc()
@@ -25,13 +26,21 @@ def load():
         print(f"Could not read {dbpath}: {e}")
         return None
 def save(entries):
+    #written beside it and renamed over it, so a crash or a full disk midway leaves the old database whole
     dbpath = path()
     os.makedirs(os.path.dirname(dbpath), mode=0o700, exist_ok=True)
-    fd = os.open(dbpath, os.O_WRONLY|os.O_CREAT|os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w") as fh:
-        json.dump(entries, fh, indent=1)
-        fh.write("\n")
-    os.chmod(dbpath, 0o600) #O_CREAT mode does not apply to a file that already existed
+    (fd, temp) = tempfile.mkstemp(prefix="bbs.json.", dir=os.path.dirname(dbpath))
+    try:
+        with os.fdopen(fd, "w") as fh:
+            json.dump(entries, fh, indent=1)
+            fh.write("\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.chmod(temp, 0o600) #mkstemp's 0600 less the umask, which load would refuse if it took more
+        os.replace(temp, dbpath)
+    except OSError:
+        os.unlink(temp)
+        raise
     return
 def find(entries, token):
     for entry in entries:
