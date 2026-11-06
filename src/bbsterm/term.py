@@ -592,7 +592,7 @@ class Term(object):
         self.controlstring = None
         return
     def processcontrolstring(self, data):
-        #consumes a DCS or APC string up to its ST and returns what follows
+        #consumes a DCS, APC or OSC string up to its ST, or an OSC's BEL, and returns what follows
         if self.controlstringesc:
             self.controlstringesc = False
             data = b'\x1b'+data
@@ -612,6 +612,9 @@ class Term(object):
             else:
                 return b''
         end = data.find(b'\x1b', start)
+        if self.controlstring == "osc" and 0 <= (bel := data.find(b'\x07', start)) and (end < 0 or bel < end): #xterm's other terminator
+            self.endcontrolstring()
+            return data[bel+1:]
         if self.sixelimage:
             self.sixelimage.feed(data[start:end] if end >= 0 else data[start:])
         if end < 0:
@@ -670,6 +673,9 @@ class Term(object):
                     self.controlsequence = True
                     continue
                 self.lastglyph = None #a two-byte function, a control string or ESC ESC
+                if byte == 0x5d: #OSC, which ANSI-BBS lacks: hosts send titles and shell marks, systemd's 3008 at every prompt, never meant as text
+                    self.controlstring = "osc"
+                    return data[i+1:]
                 if self.sixel and byte in (0x50, 0x5f): #DCS frames sixel; APC frames SyncTERM's pixel operations, which the sixel reply also advertises
                     self.controlstring = "params" if byte == 0x50 else "skip"
                     self.controlstringparams = bytearray()
