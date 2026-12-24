@@ -1,5 +1,10 @@
-import pygame
-import pygame.freetype
+import sys
+try:
+    import pygame
+    import pygame.freetype
+    pygame.IS_CE
+except (ImportError, AttributeError) as e: #the original pygame lacks scrap.get_text, and uninstalling it deletes files it shares with pygame-ce
+    sys.exit(f"pybbsterm needs pygame-ce, which conflicts with the original pygame: uninstall pygame if you have it, then install pygame-ce again ({e}).")
 import threading
 import time
 import os
