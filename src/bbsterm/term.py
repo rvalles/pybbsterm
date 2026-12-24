@@ -1391,7 +1391,7 @@ class Term(object):
                 self.endtransfer()
             if event.type==pygame.TEXTINPUT and self.overlay == "nameprompt":
                 self.overlaytext = (self.overlaytext+event.text)[:200]
-            elif event.type==pygame.TEXTINPUT and not self.overlay and self.endpoint and self.mutedkey is None: #typed characters, a held key's repeats included
+            elif event.type==pygame.TEXTINPUT and not self.overlay and self.endpoint and self.mutedkey is None and not (self.heldkey and self.heldmod & (pygame.KMOD_CTRL | pygame.KMOD_ALT)): #typed characters, a held key's repeats included; under Ctrl or Alt, AltGr too in SDL 2, the key press has sent its own
                 self.sendtext(event.text)
             if event.type==self.closeevent:
                 why = getattr(self.endpoint, "error", None)

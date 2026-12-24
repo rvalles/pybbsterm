@@ -6,7 +6,7 @@ class KeyboardTranslatorBasic(object):
     def __init__(self, **kwargs):
         return
     def translate(self, key, mod, text=""):
-        #the characters a key press sends; printable text arrives as TEXTINPUT instead, except under Ctrl or Alt, which SDL keeps out of text input
+        #the characters a key press sends; printable text arrives as TEXTINPUT instead, except under Ctrl or Alt, where SDL 3 sends none and Term ignores SDL 2's
         if key in self.keypad and not mod & pygame.KMOD_NUM:
             return self.keypad[key]
         if len(text) == 1 and (not text.isprintable() or mod & (pygame.KMOD_CTRL | pygame.KMOD_ALT)):
