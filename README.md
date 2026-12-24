@@ -7,8 +7,8 @@
 * Connect to BBSs.
 
 ## Highlights
-* `Python 3.8+` code.
-* Built with `pygame`.
+* `Python 3.10+` code.
+* Built with `pygame-ce`.
 * Targets `ANSI-BBS` compatibility.
   * Already has great compatibility with a range of BBSs.
 * `cp437` translation.
@@ -21,31 +21,47 @@
     * Null-modem direct connections.
     * Interface with modems, call remote computers.
     * Requires `pySerial`.
+  * `EndpointSSH` for SSH2 connections.
+    * Uses the system's libssh 0.10+.
 * Terminal font is settable.
 * Multiple color schemes.
+* File transfers.
+  * X/YMODEM and Kermit.
+  * pybbsterm-xfer for file transfers w/o the terminal.
+* Sixel graphics.
+* BBS directory (addresses and logins).
 * Easy to use.
 * MIT License. See LICENSE file.
 
+## Install
+* Install with `pipx install pybbsterm`, or `pip install pybbsterm` in a venv.
+
 ## Usage
-* Ensure `Python 3.8+`, `pygame 2.0+`, `pySerial 3.1+` are installed.
-* Run `pybbsterm.py -h` for verbose usage help.
-* Run `pybbsterm.py -t bbs.erb.pw` to connect to The Quantum Wormhole.
-* Run `pybbsterm.py --scheme help` for list of available color schemes.
+* Ensure `Python 3.10+`, `pygame-ce 2.5+`, `pySerial 3.1+` are installed.
+* Command examples
+  * Run `pybbsterm -h` for verbose usage help.
+  * Run `pybbsterm -t 20forbeers.com:1337` to connect to 20forbeers.
+  * Run `pybbsterm --scheme help` to list available color schemes.
+  * Run `pybbsterm --save 20forbeers -t 20forbeers.com:1337` to add an entry to the directory.
+  * Run `pybbsterm -b 20forbeers` to connect to that entry, `pybbsterm -l` to list them.
 * Use of bitmap fonts is recommended.
   * `Open Type Bitmap` (`.otb`) fonts preferred
   * A good set is `oldschool-pc-fonts` found at: https://int10h.org
 * Keyboard shortcuts
   * `Alt-x` will exit.
+  * `Alt-v` to paste the clipboard.
+  * `Alt-l` to auto-type stored login/password.
+  * `Alt-s` for sending files.
+  * `Alt-r` for receiving files.
   * `PrtScn` and `Shift-F12` will start/finish capture of incoming bytes into file.
-  * `Control +/-` will integer-scale the output window.
+  * `Control +/-` or `Control PgUp/PgDn` will integer-scale the output window.
   * `Shift-Esc` will close connection.
-  * `Shift-F1` to `Shift-F4` will call functions specific to the endpoint.
+  * `Shift-F1` to `Shift-F4` with EndpointReplay to advance through the log.
 
 ## Caveats
-* File transfers are not yet implemented.
 * Encoding is always `cp437`.
-* Keyboard translation is still poor. A hardcoded UK layout is provided.
-* ANSI-BBS specification isn't yet 100% implemented.
+* Directory stores login/password in plaintext (not encrypted).
+* Tested primarily on Linux; written to work elsewhere, but less tested.
 
 ## Author
 Roc Vallès Domènech
